@@ -1,0 +1,28 @@
+# Build & packaging outputs
+build/
+libs/
+release/
+
+# Compiled binaries & symbols
+*.obj
+*.o
+*.lib
+*.exp
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.zip
+
+# Runtime logs & local configuration
+*.log
+kof13_a11y.ini
+
+# Editors & OS metadata
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+.DS_Store

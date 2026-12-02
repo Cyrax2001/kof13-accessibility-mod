@@ -1,0 +1,98 @@
+# KOF XIII Accessibility Mod (v1.0)
+
+Full accessibility mod for **The King of Fighters XIII (Steam Edition)** built for blind and low-vision players.
+
+Ships as a single self-contained proxy DLL (`dinput8.dll`) providing full screen-reader support across every menu and mode, low-latency stereo spatial combat audio, automatic player-role detection, and complete Audio Description — natively localized into **all 9 official KOF XIII languages**.
+
+## Design Principles
+
+- **Zero cheats and zero unfair advantages:** No macros, no automated inputs, and no hidden gameplay information. Both offline and online matches follow the exact official game rules.
+- **Clean and 100% reversible:** No original game files are ever modified; simply delete `dinput8.dll` to uninstall completely.
+
+---
+
+## Key Features
+
+### 1. Full Screen-Reader Support (NVDA, JAWS, Tolk & SAPI5)
+- **Menus & Options:** Title screen, Main Menu, every submenu (Arcade, Versus, Story, Mission, Practice, Tutorial, Online, Gallery, Player Data, Customize, Replays, Options, and Button Config).
+- **Full Match Setup:** Controller Select, Character Select (all 38 fighters including DLC/EX), Color Select, natural-language Handicap Select, Team Order Select, and Stage Select (all 23 stages with verified artwork names + announces the chosen stage when picking *Random*).
+- **Practice, Trials & Command List:** Move lists in descriptive or numpad notation (`F7`), icon legend, 2-page Practice menu, Trial combo steps, and live in-battle missions.
+- **Story Mode & Gallery:** Visual-novel dialogue with speaker names, subtitles for all 21 WMV movies, artwork & sound/BGM gallery, and full battle results.
+- **Customize, Records & Online:** Color Editor with real-time RGB color naming in the active language, all 183 visually verified Profile Icons, Profile Messages, Player & Character Records, Offline Rankings, Replays, and every Online screen (Online Menu, Create Room, Search/Custom Settings, Room List, Room Lobby, Matching, Leaderboards, and Online Results).
+
+### 2. Low-Latency Stereo Spatial Combat Audio (Zero Speech During Fights)
+Screen-reader speech stays completely silent during live combat; tactical feedback is delivered through a custom stereo PCM synth (`winmm.dll`):
+- **Automatic Player-Role Detection:**
+  - **Single local player on P1 (Arcade/Story/Practice/Versus P1/Online Host):** Radar tracks P2 and projectiles pan relative to P1.
+  - **Single local player on P2 (Versus P2 / Online Guest):** Radar automatically tracks P1 and projectiles invert relative to P2.
+  - **2 local human players or Spectator / Replay:** Opponent radar tick turns OFF automatically and projectiles pan symmetrically around the midpoint between both fighters.
+- **Opponent Radar Tick:** Stereo-panned pulse whose speed increases with proximity and whose pitch reflects posture (**crouching**, **standing**, or **airborne**). Press **`Shift+F5`** to cycle between 3 waveforms (*Bright*, *Crystal*, *Soft wood*).
+- **Projectiles (P1 & P2):** Continuous stereo-panned hum pitched higher for incoming threats.
+- **Guard & Defense:** Subtle guard-stance on/off feedback when holding/releasing Back, crisp block impacts, and a distinct Guard Crush warning.
+- **Hits:** Distinct audio signatures for ground hits, air hits, throws, stun, and counters.
+- **HUD Gauges (P1 Left / P2 Right):** Cues at 50%, 25%, and critical health, Power stock gains (1–5), and Hyper Drive at 50% and 100%.
+
+### 3. Built-in Audio Description (`Shift+F8` / `F6`)
+- **38 Character Select portraits** spoken after a brief ~360 ms cursor pause.
+- **23 Stage Select illustrations** spoken after a brief ~360 ms cursor pause.
+- **21 Pre-rendered WMV videos:** Openings, Story Mode cutscenes, and all Arcade Endings, timed cleanly alongside subtitles with spoiler-free continuity.
+
+### 4. Native 9-Language Localization
+All UI text, command notation, RGB color names, 183 profile icons, and full Audio Description are embedded inside `dinput8.dll` for all **9 official KOF XIII Steam languages**, synced automatically to your in-game language:
+- `ja` — Japanese (日本語)
+- `en` — English
+- `de` — German (Deutsch)
+- `it` — Italian (Italiano)
+- `es` — Spanish (Español)
+- `fr` — French (Français)
+- `zh_cn` — Simplified Chinese (简体中文)
+- `zh_tw` — Traditional Chinese (繁體中文)
+- `ko` — Korean (한국어)
+
+---
+
+## Installation
+
+1. Download `KOF13_Accessibility_Mod_v1.0.0.zip` from the [GitHub Releases page](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest) and extract its contents.
+2. Open your Steam installation folder for *The King of Fighters XIII* (typically `C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII`).
+3. Copy **`dinput8.dll`** into that folder (next to `kofxiii.exe`).
+4. *(Optional for NVDA / JAWS)* Place 32-bit (x86) `Tolk.dll` and `nvdaControllerClient32.dll` in the same game folder for direct screen-reader output. Without them, the mod automatically falls back to Windows SAPI5.
+5. Launch KOF XIII normally. You will hear the startup confirmation banner and `kof13_a11y.ini` will be generated automatically.
+
+### Uninstallation
+Delete `dinput8.dll` (and optionally `kof13_a11y.ini` and `kof13_a11y.log`) from the game folder. No original game files are modified.
+
+---
+
+## In-Game Hotkeys
+
+- **`F1`**: Speak quick hotkey help summary.
+- **`F2`**: Cycle combat audio category (*Opponent radar*, *Health*, *Power gauge*, *Hyper Drive*, *Projectiles*, *Guard*, *Hits*).
+- **`F3` / `F4`**: Decrease or increase the selected category volume by 10% (0% muted up to 200%).
+- **`F5`**: Play a live audio preview of the selected combat audio category.
+- **`Shift + F5`**: Cycle radar tick waveform (*Bright*, *Crystal*, *Soft wood*).
+- **`F6`**: Read current context (full Command List page, Trial combo, active Mission, detailed Victory score, or repeat current Character / Stage name and Audio Description).
+- **`F7`**: Toggle descriptive vs. numpad command notation (`quarter circle forward + Light Punch` vs. `2 3 6 + A`).
+- **`F8`**: Toggle long menu descriptions on/off.
+- **`Shift + F8`**: Toggle Audio Description on/off (Character Select, Stage Select, and WMV movies).
+- **`F9`**: Toggle raw translation diagnostic mode.
+- **`F11`**: Repeat last spoken message.
+- **`F12`**: Mute or unmute mod speech.
+- **`Ctrl + Shift + F12`**: Save diagnostic flight-recorder snapshot to `kof13_a11y.log`.
+
+---
+
+## Configuration (`kof13_a11y.ini`)
+
+- `[General]`
+  - `Enabled=1`: Enable (`1`) or disable (`0`) the mod.
+  - `Language=auto`: `auto` follows the game's active language live, or lock to `ja`, `en`, `de`, `it`, `es`, `fr`, `zh_cn`, `zh_tw`, or `ko`.
+  - `Backend=auto`: `auto`, `tolk`, `nvda`, `jaws`, or `sapi`.
+  - `ReadDescriptions=1`, `NumpadNotation=0`, `EnableBraille=1`, `DebounceMs=80`.
+- `[CombatAudio]`
+  - `Enabled=1`, `P2RadarTick=1`, `HudBarCues=1`, `TickWave=0` (`0..2`).
+  - `Volume`, `RadarVolume`, `HealthVolume`, `PowerVolume`, `DriveVolume`, `ProjectileVolume`, `BlockVolume`, `HitVolume` (`0..200`).
+- `[AudioDescription]`
+  - `Enabled=1`, `CharacterSelect=1`, `StageSelect=1`, `Movies=1`.
+- `[Debug]`
+  - `EnableLog=1`, `LogLevel=0` (`0` lightweight default, `1` standard for bug reports).

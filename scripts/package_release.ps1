@@ -28,11 +28,18 @@ if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 if (Test-Path $ZipPath)  { Remove-Item -Force $ZipPath }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
-Copy-Item -Force (Join-Path $RepoDir "build\dinput8.dll")  (Join-Path $StageDir "dinput8.dll")
-Copy-Item -Force (Join-Path $RepoDir "docs\README_ES.md")  (Join-Path $StageDir "README_ES.md")
-Copy-Item -Force (Join-Path $RepoDir "docs\README_EN.md")  (Join-Path $StageDir "README_EN.md")
-Copy-Item -Force (Join-Path $RepoDir "CHANGELOG.md")       (Join-Path $StageDir "CHANGELOG.md")
-Copy-Item -Force (Join-Path $RepoDir "LICENSE")            (Join-Path $StageDir "LICENSE")
+Copy-Item -Force (Join-Path $RepoDir "build\dinput8.dll")          (Join-Path $StageDir "dinput8.dll")
+$RedistDir = Join-Path $RepoDir "redist\x86"
+if (Test-Path $RedistDir) {
+    Get-ChildItem -Path $RedistDir -Filter "*.dll" | ForEach-Object {
+        Copy-Item -Force $_.FullName (Join-Path $StageDir $_.Name)
+    }
+}
+Copy-Item -Force (Join-Path $RepoDir "docs\README_ES.md")          (Join-Path $StageDir "README_ES.md")
+Copy-Item -Force (Join-Path $RepoDir "docs\README_EN.md")          (Join-Path $StageDir "README_EN.md")
+Copy-Item -Force (Join-Path $RepoDir "CHANGELOG.md")               (Join-Path $StageDir "CHANGELOG.md")
+Copy-Item -Force (Join-Path $RepoDir "LICENSE")                    (Join-Path $StageDir "LICENSE")
+Copy-Item -Force (Join-Path $RepoDir "THIRD_PARTY_LICENSES.md")    (Join-Path $StageDir "THIRD_PARTY_LICENSES.md")
 
 Write-Host "[4/4] Creating ZIP archive..."
 Add-Type -AssemblyName System.IO.Compression.FileSystem

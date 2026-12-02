@@ -16,4 +16,13 @@ if (-not (Test-Path (Join-Path $GameDir "kofxiii.exe"))) {
 
 Copy-Item -Force $SrcDll $DstDll
 Write-Host "Installed: $DstDll"
+
+$RedistDir = Join-Path $RepoDir "redist\x86"
+if (Test-Path $RedistDir) {
+    Get-ChildItem -Path $RedistDir -Filter "*.dll" | ForEach-Object {
+        $dst = Join-Path $GameDir $_.Name
+        Copy-Item -Force $_.FullName $dst
+        Write-Host "Installed: $dst"
+    }
+}
 Write-Host "Launch KOF XIII normally — kof13_a11y.ini will be created automatically."

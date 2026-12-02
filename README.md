@@ -72,9 +72,9 @@ Set `Language=auto` (default) in `kof13_a11y.ini` to follow the game's language 
 
 1. Download the latest `KOF13_Accessibility_Mod_v1.0.0.zip` from the [GitHub Releases page](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest) (or build from source below).
 2. Open your *The King of Fighters XIII* Steam installation folder (usually `C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII`).
-3. Copy **`dinput8.dll`** into that folder, right next to `kofxiii.exe`.
-4. *(Optional, recommended for NVDA / JAWS)* Place 32-bit (`x86`) `Tolk.dll` and `nvdaControllerClient32.dll` in the same game folder. If omitted, the mod automatically falls back to Windows SAPI5.
-5. Launch the game normally. You will hear the startup confirmation banner, and `kof13_a11y.ini` will be created automatically on first launch.
+3. Extract all DLL files from the ZIP (**`dinput8.dll`**, **`Tolk.dll`**, **`nvdaControllerClient32.dll`**, **`SAAPI32.dll`**, and **`dolapi32.dll`**) into that folder, right next to `kofxiii.exe`.
+   - Direct support for **NVDA, JAWS, System Access, Dolphin SuperNova, Window-Eyes, ZoomText**, and automatic **Windows SAPI5** fallback works out of the box with no extra downloads.
+4. Launch the game normally. You will hear the startup confirmation banner, and `kof13_a11y.ini` will be created automatically on first launch.
 
 You can also use the helper scripts after building:
 ```powershell
@@ -83,7 +83,7 @@ You can also use the helper scripts after building:
 ```
 
 ### Uninstallation
-Delete `dinput8.dll` (and optionally `kof13_a11y.ini` and `kof13_a11y.log`) from your game directory. No original game files are ever modified.
+Delete `dinput8.dll`, `Tolk.dll`, `nvdaControllerClient32.dll`, `SAAPI32.dll`, and `dolapi32.dll` (and optionally `kof13_a11y.ini` and `kof13_a11y.log`) from your game directory, or run `.\scripts\uninstall.ps1`. No original game files are ever modified.
 
 ---
 
@@ -184,4 +184,4 @@ kof13-accessibility-mod/
 
 This is an unofficial, non-commercial, fan-made accessibility project created to make *The King of Fighters XIII* playable by blind and low-vision gamers. It is not affiliated with, endorsed by, or sponsored by SNK Corporation. All trademarks and copyrights belong to their respective owners.
 
-Released under the **[MIT License](LICENSE)**.
+Released under the **[MIT License](LICENSE)**. Bundled screen-reader client libraries (`Tolk.dll`, `nvdaControllerClient32.dll`, `SAAPI32.dll`, `dolapi32.dll`) are distributed under their respective upstream open-source licenses — see **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.

@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$files = @("dinput8.dll", "kof13_a11y.log", "kof13_a11y.prev.log")
+$files = @("dinput8.dll", "Tolk.dll", "nvdaControllerClient32.dll", "SAAPI32.dll", "dolapi32.dll", "kof13_a11y.log", "kof13_a11y.prev.log")
 if (-not $KeepConfig) { $files += "kof13_a11y.ini" }
 
 foreach ($f in $files) {

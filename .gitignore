@@ -9,6 +9,7 @@ release/
 *.lib
 *.exp
 *.dll
+!redist/x86/*.dll
 *.exe
 *.pdb
 *.ilk

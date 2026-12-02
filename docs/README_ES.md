@@ -53,14 +53,14 @@ El mod incluye todos los textos, comandos, colores, 183 iconos y toda la audiode
 
 ## Instalación
 
-1. Descarga `KOF13_Accessibility_Mod_v1.0.0.zip` desde la [página de Releases de GitHub](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest) y extrae su contenido.
+1. Descarga `KOF13_Accessibility_Mod_v1.0.0.zip` desde la [página de Releases de GitHub](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest).
 2. Abre la carpeta de instalación de *The King of Fighters XIII* en Steam (normalmente `C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII`).
-3. Copia **`dinput8.dll`** en esa carpeta (junto a `kofxiii.exe`).
-4. *(Opcional para NVDA / JAWS)* Si usas NVDA o JAWS y quieres salida directa sin SAPI5, coloca también `Tolk.dll` y `nvdaControllerClient32.dll` (versión 32 bits / x86) en la misma carpeta del juego. Sin ellas, el mod usará automáticamente SAPI5 de Windows.
-5. Inicia el juego normalmente. Al arrancar escucharás el aviso de carga del mod y se creará automáticamente `kof13_a11y.ini`.
+3. Extrae todos los archivos DLL del ZIP (**`dinput8.dll`**, **`Tolk.dll`**, **`nvdaControllerClient32.dll`**, **`SAAPI32.dll`** y **`dolapi32.dll`**) dentro de esa carpeta (junto a `kofxiii.exe`).
+   - El soporte directo para **NVDA, JAWS, System Access, Dolphin SuperNova, Window-Eyes y ZoomText** (más respaldo automático por **SAPI5**) viene ya incluido y listo sin descargas adicionales.
+4. Inicia el juego normalmente. Al arrancar escucharás el aviso de carga del mod y se creará automáticamente `kof13_a11y.ini`.
 
 ### Desinstalación
-Elimina `dinput8.dll` (y opcionalmente `kof13_a11y.ini` y `kof13_a11y.log`) de la carpeta del juego. No se modifica ningún archivo original de KOF XIII.
+Elimina `dinput8.dll`, `Tolk.dll`, `nvdaControllerClient32.dll`, `SAAPI32.dll` y `dolapi32.dll` (y opcionalmente `kof13_a11y.ini` y `kof13_a11y.log`) de la carpeta del juego. No se modifica ningún archivo original de KOF XIII.
 
 ---
 

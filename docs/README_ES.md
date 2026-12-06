@@ -1,4 +1,4 @@
-# KOF XIII Accessibility Mod (v1.0)
+# KOF XIII Accessibility Mod (v1.1)
 
 Mod de accesibilidad completa para **The King of Fighters XIII (Steam Edition)** diseñado para jugadores ciegos y con baja visión.
 
@@ -16,7 +16,7 @@ Funciona como un único archivo autocontenido (`dinput8.dll`) que añade lectura
 ### 1. Lectura de pantalla integral (NVDA, JAWS, Tolk y SAPI5)
 - **Menús y opciones:** pantalla de título, menú principal, todos los submenús (Arcade, Versus, Historia, Misión, Práctica, Tutorial, Online, Galería, Datos de jugador, Personalización, Repeticiones, Opciones y Configuración de botones).
 - **Selección completa:** selección de mando, selección de personaje (los 38 luchadores incluidos DLC/EX), selección de color, selección de ventaja (Handicap) en lenguaje natural, orden de equipo y selección de escenario (los 23 escenarios con sus nombres reales y anuncio del escenario elegido al usar *Aleatorio*).
-- **Entrenamiento, Pruebas y Lista de comandos:** lectura completa de movimientos en modo descriptivo o notación numérica (`F7`), leyenda de iconos, menú de práctica en dos páginas, combos de Pruebas (Trials) y misiones en combate.
+- **Entrenamiento, Pruebas y Lista de comandos:** lectura completa de movimientos en modo descriptivo o notación numérica (`F7`), leyenda de iconos, menú de práctica en dos páginas, combos de Pruebas (Trials), misiones en combate y anuncio hablado de combos de 2 o más golpes en Práctica (golpes y daño total cuando el panel de Pantalla está activo) y en Pruebas (solo golpes).
 - **Modo Historia y Galería:** diálogos de novela visual con nombre de hablante, subtítulos de los 21 videos WMV, vista previa de ilustraciones, galería de sonido/BGM y resultados de combate.
 - **Personalización, Récords y Online:** editor de colores con nombrador dinámico RGB en el idioma activo, los 183 iconos de perfil verificados visualmente, mensajes de perfil, récords de jugador y personaje, clasificaciones, repeticiones y todas las pantallas online (menú, crear sala, filtros de búsqueda, lista de salas, sala de espera, emparejamiento, marcadores y resultados).
 
@@ -30,7 +30,7 @@ Durante el combate el lector de pantalla permanece en silencio; toda la informac
 - **Proyectiles (J1 y J2):** zumbido continuo paneado según su posición en pantalla y con tono más agudo si viene hacia ti.
 - **Guardia y postura defensiva:** aviso sutil al mantener o soltar defensa hacia atrás, chasquido claro al bloquear golpes y alerta distinta en *Guard Crush*.
 - **Impactos:** timbres diferenciados para golpes en suelo, aire, agarres/lanzamientos, aturdimiento (*Stun*) y *Counter*.
-- **Barras de estado (J1 a la izquierda, J2 a la derecha):** avisos al cruzar 50 %, 25 % y vida crítica, al ganar barras de Poder (1–5) y al llenar Hyper Drive al 50 % y 100 %.
+- **Barras de estado (J1 a la izquierda, J2 a la derecha):** avisos al cruzar 50 %, 25 % y vida crítica, barras de Poder (subida 1–5 y glissando descendente 4–0) y Hyper Drive (subida al 50 % y 100 % y glissando descendente al 75 %, 50 %, 25 % y 0 %), reproducidos en cola secuencial por jugador con prioridad para la Barra de Poder.
 
 ### 3. Audiodescripción integrada (`Shift+F8` / `F6`)
 - **38 retratos** de Selección de Personaje al pausar el cursor (~360 ms).
@@ -53,7 +53,7 @@ El mod incluye todos los textos, comandos, colores, 183 iconos y toda la audiode
 
 ## Instalación
 
-1. Descarga `KOF13_Accessibility_Mod_v1.0.0.zip` desde la [página de Releases de GitHub](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest).
+1. Descarga `KOF13_Accessibility_Mod_v1.1.0.zip` desde la [página de Releases de GitHub](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest).
 2. Abre la carpeta de instalación de *The King of Fighters XIII* en Steam (normalmente `C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII`).
 3. Extrae todos los archivos DLL del ZIP (**`dinput8.dll`**, **`Tolk.dll`**, **`nvdaControllerClient32.dll`**, **`SAAPI32.dll`** y **`dolapi32.dll`**) dentro de esa carpeta (junto a `kofxiii.exe`).
    - El soporte directo para **NVDA, JAWS, System Access, Dolphin SuperNova, Window-Eyes y ZoomText** (más respaldo automático por **SAPI5**) viene ya incluido y listo sin descargas adicionales.

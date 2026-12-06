@@ -57,10 +57,11 @@ $enumBody = ([regex]::Match($h, 'enum StrId\s*:\s*int\s*\{([\s\S]*?)\bSTR_COUNT\
 $enumIds = @([regex]::Matches($enumBody, '\b(STR_[A-Z0-9_]+)\b') | ForEach-Object { $_.Groups[1].Value })
 
 $expected = @($enumIds.Count, 53, 53, 183, 38, 23, 153)
+$totalPerLocale = ($expected | Measure-Object -Sum).Sum
 $blockNames = @("ui", "cmdDesc", "cmdNumpad", "profileIcons", "charAd", "stageAd", "movieCues")
 
 $esBlocks = Parse-LocaleFile (Join-Path $SrcDir "locales\loc_es.cpp")
-Write-Host "Validating locales against master ES pack (STR_COUNT=$($enumIds.Count), 961 strings/locale)..."
+Write-Host "Validating locales against master ES pack (STR_COUNT=$($enumIds.Count), $totalPerLocale strings/locale)..."
 
 $errors = 0
 foreach ($lang in $Langs) {
@@ -98,7 +99,7 @@ foreach ($lang in $Langs) {
         }
     }
     if ($langErrs -eq 0) {
-        Write-Host "  PASS [$lang]: 961/961 strings valid UTF-8, exact counts, 100% printf parity"
+        Write-Host "  PASS [$lang]: $totalPerLocale/$totalPerLocale strings valid UTF-8, exact counts, 100% printf parity"
     } else {
         Write-Host "  FAIL [$lang]: $langErrs errors."
         $errors += $langErrs

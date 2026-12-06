@@ -298,6 +298,16 @@ static int   g_trnPage = 0;
 static char  g_trnPendingPagePrefix[64] = {0};
 static DWORD g_trnPendingPageTick = 0;
 
+// Practice ScoreBoard (Attack Data) & Combo Readout state (2+ hits)
+static bool  g_inPracticeMode        = false;
+static bool  g_trnScoreBoardOpen     = false;
+static int   g_trnScoreSlotTotalDmg  = 1; // default verified @0x489C73 (UZA_TOTAL_DAMAGE)
+static int   g_trnScoreVals[6]       = {0, 0, 0, 0, 0, 0};
+static int   g_p1ComboHits           = 0;
+static int   g_p1ComboLastDmg        = 0;
+static bool  g_p1ComboActive         = false;
+static DWORD g_lastComboSpeakTick    = 0;
+
 // Command list state (command_list.lua: 3 category pages mirroring command_list.gfx)
 // Page 0: Throws (0) + Command Moves (1)
 // Page 1: Special Moves (2)
@@ -448,6 +458,14 @@ void UiReaderReset() {
     memset(g_trnLocked, 0, sizeof(g_trnLocked));
     g_trnOpen = false; g_trnReturnRoom = false; g_trnCursor = -1; g_trnPage = 0;
     g_trnPendingPagePrefix[0] = '\0'; g_trnPendingPageTick = 0;
+    g_inPracticeMode = false;
+    g_trnScoreBoardOpen = false;
+    g_trnScoreSlotTotalDmg = 1;
+    memset(g_trnScoreVals, 0, sizeof(g_trnScoreVals));
+    g_p1ComboHits = 0;
+    g_p1ComboLastDmg = 0;
+    g_p1ComboActive = false;
+    g_lastComboSpeakTick = 0;
     memset(g_cmdPageCount, 0, sizeof(g_cmdPageCount));
     memset(g_cmdPageCursor, 0, sizeof(g_cmdPageCursor));
     g_cmdPage = 0; g_cmdCharName[0] = '\0'; g_cmdOpen = false; g_cmdIconWindowOpen = false;
@@ -1385,6 +1403,7 @@ static void HandlePracticeMenu(const char* eventName, const GFxValue* pArgs, uin
     } else if (strcmp(eventName, "eventTrainingMenuOpen") == 0) {
         CombatRadarSetPaused(true);
         LogSetScene("practice_menu");
+        g_inPracticeMode = true;
         g_trnOpen = true;
         g_trnPage = ArgInt(pArgs, numArgs, 0, 0);
         if (g_trnPage < 0 || g_trnPage > 1) g_trnPage = 0;
@@ -1540,6 +1559,11 @@ static void HandleTutorialMissionAndTrials(const char* nodeName, const char* eve
     if (ContainsNoCase(nodeName, "trial_progress")) {
         LogSetScene("trial");
         if (strcmp(eventName, "eventSetTrialLevel") == 0) {
+            g_inPracticeMode = false;
+            g_trnScoreBoardOpen = false;
+            g_p1ComboActive = false;
+            g_p1ComboHits = 0;
+            g_p1ComboLastDmg = 0;
             g_trialLevel = ArgInt(pArgs, numArgs, 0, 1);
             g_trialCurrentStep = 0;
             char hdr[96];
@@ -1780,6 +1804,10 @@ static void HandleControllerSelect(const char* eventName, const GFxValue* pArgs,
 static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, uint32_t numArgs) {
     if (strcmp(eventName, "eventStartMemberSelectScene") == 0) {
         LogSetScene("character_select");
+        g_inPracticeMode = false;
+        g_trnScoreBoardOpen = false;
+        g_trialStepCount = 0;
+        g_p1ComboActive = false; g_p1ComboHits = 0; g_p1ComboLastDmg = 0;
         g_p1TeamCount = 0; g_p2TeamCount = 0;
         g_lastCharaNameP1[0] = '\0'; g_lastCharaNameP2[0] = '\0';
         memset(g_p1TeamNames, 0, sizeof(g_p1TeamNames));
@@ -1977,6 +2005,30 @@ static void HandleOrderAndStageSelect(const char* nodeName, const char* eventNam
         g_stageCount = 0; g_stageCursor = -1;
         g_orderDecidedCount[0] = 0;
         g_orderDecidedCount[1] = 0;
+
+        // Read the authoritative P1 roster directly from GameData (works in Story, fixed teams,
+        // rematches, Arcade, Versus, and Online — not only after individual Character Select!).
+        int teamIds[3] = {-1, -1, -1};
+        int teamCnt = 0;
+        if (KofReadPlayerTeamCharacters(0, teamIds, &teamCnt)) {
+            if (teamCnt <= 1) {
+                // 1v1 / Practice single-fighter mode: KOF XIII auto-skips order select immediately
+                return;
+            }
+            if (teamCnt == 3) {
+                for (int s = 0; s < 3; ++s) {
+                    if (teamIds[s] >= 0) {
+                        char cname[128];
+                        ResolveCharacterName(teamIds[s], cname, sizeof(cname));
+                        if (cname[0]) {
+                            strncpy(g_p1TeamNames[s], cname, sizeof(g_p1TeamNames[0]) - 1);
+                            g_p1TeamNames[s][sizeof(g_p1TeamNames[0]) - 1] = '\0';
+                        }
+                    }
+                }
+            }
+        }
+
         char hdr[128], msg[512];
         TranslateOrFallback("ORDER_SELECT_MESSAGE_01", T(STR_ORDER_HDR_FB), hdr, sizeof(hdr));
         if (g_p1TeamNames[0][0] && g_p1TeamNames[1][0] && g_p1TeamNames[2][0]) {
@@ -1999,7 +2051,15 @@ static void HandleOrderAndStageSelect(const char* nodeName, const char* eventNam
             char txt[128];
             if (slot >= 0 && slot < 3) TranslateOrFallback(ORDER_KEYS[slot], T(STR_ORDER_ASSIGNED_FB), txt, sizeof(txt));
             else _snprintf(txt, sizeof(txt) - 1, T(STR_ORDER_CONFIRMED_FMT), slot + 1);
-            SpeechSpeakUtf8(txt, true);
+            int pickedIdx = (numArgs >= 2 && ArgIsNum(pArgs, numArgs, 1)) ? ArgInt(pArgs, numArgs, 1, -1) : -1;
+            if (pickedIdx >= 0 && pickedIdx < 3 && g_p1TeamNames[pickedIdx][0]) {
+                char named[224];
+                _snprintf(named, sizeof(named) - 1, "%s: %s", txt, g_p1TeamNames[pickedIdx]);
+                named[sizeof(named) - 1] = '\0';
+                SpeechSpeakUtf8(named, true);
+            } else {
+                SpeechSpeakUtf8(txt, true);
+            }
         }
     } else if (strcmp(eventName, "eventOrderFix") == 0) {
         DWORD now = GetTickCount();
@@ -2473,8 +2533,6 @@ static bool IsBenignAnimationEvent(const char* nodeName, const char* eventName) 
            strcmp(eventName, "eventFnishStop") == 0 ||
            strcmp(eventName, "Player1MessageAnimationStart") == 0 ||
            strcmp(eventName, "Player2MessageAnimationStart") == 0 ||
-           strcmp(eventName, "eventTrainingScoreBoardSetTitle") == 0 ||
-           strcmp(eventName, "eventTrainingScoreBoardClose") == 0 ||
            strcmp(eventName, "eventMessageErase") == 0 ||
            strcmp(eventName, "VisibleKeyHistory") == 0 ||
            strcmp(eventName, "ClearKeyHistory") == 0 ||
@@ -2499,11 +2557,57 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
     }
 
     if (strcmp(eventName, "eventBattleGaugeAppear") == 0) {
+        g_p1ComboActive  = false;
+        g_p1ComboHits    = 0;
+        g_p1ComboLastDmg = 0;
         CombatRadarSetBattleActive(true);
         return true;
     }
     if (strcmp(eventName, "eventBattleGaugeErase") == 0) {
+        g_p1ComboActive  = false;
+        g_p1ComboHits    = 0;
+        g_p1ComboLastDmg = 0;
         CombatRadarSetBattleActive(false);
+        return true;
+    }
+
+    if (strcmp(eventName, "eventTrainingScoreBoardSetTitle") == 0) {
+        bool wasInPractice = g_inPracticeMode;
+        g_inPracticeMode = true;
+        LogSetScene("practice");
+        if (numArgs >= 2 && ArgIsNum(pArgs, numArgs, 0)) {
+            int idx = ArgInt(pArgs, numArgs, 0, -1);
+            const char* titleKey = ArgStr(pArgs, numArgs, 1);
+            if (idx >= 0 && idx < 6 && titleKey[0] && ContainsNoCase(titleKey, "TOTAL_DAMAGE")) {
+                g_trnScoreSlotTotalDmg = idx;
+            }
+        } else {
+            for (uint32_t i = 0; i < numArgs && i < 6; ++i) {
+                const char* titleKey = ArgStr(pArgs, numArgs, i);
+                if (titleKey[0] && ContainsNoCase(titleKey, "TOTAL_DAMAGE")) {
+                    g_trnScoreSlotTotalDmg = (int)i;
+                }
+            }
+        }
+        if (!wasInPractice) {
+            LogEvent("COMBO", "Practice mode active (TrainingScoreBoardSetTitle, totalDmgSlot=%d)", g_trnScoreSlotTotalDmg);
+        }
+        return true;
+    }
+    if (strcmp(eventName, "eventTrainingScoreBoardOpen") == 0) {
+        g_inPracticeMode    = true;
+        g_trnScoreBoardOpen = true;
+        LogEvent("COMBO", "TrainingScoreBoard OPEN (totalDmgSlot=%d)", g_trnScoreSlotTotalDmg);
+        return true;
+    }
+    if (strcmp(eventName, "eventTrainingScoreBoardClose") == 0) {
+        if (g_trnScoreBoardOpen) {
+            LogEvent("COMBO", "TrainingScoreBoard CLOSE");
+        }
+        g_trnScoreBoardOpen = false;
+        g_p1ComboActive     = false;
+        g_p1ComboHits       = 0;
+        g_p1ComboLastDmg    = 0;
         return true;
     }
 
@@ -2532,6 +2636,12 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
             g_storyCutsceneActive = false;
             g_galOpen = false;
             g_winResultActive = false;
+            g_inPracticeMode = false;
+            g_trnScoreBoardOpen = false;
+            g_p1ComboActive = false;
+            g_p1ComboHits = 0;
+            g_p1ComboLastDmg = 0;
+            g_trialStepCount = 0;
             ResetStoryCutsceneState();
             Phase7ClearContext();
         }
@@ -2546,7 +2656,13 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
         HandleOverlapContents(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "custom_menu")) {
-        if (strcmp(eventName, "eventCustomMenuOpen") == 0) LogSetScene("custom_menu");
+        if (strcmp(eventName, "eventCustomMenuOpen") == 0) {
+            CombatRadarSetPaused(true);
+            LogSetScene("custom_menu");
+        } else if (strcmp(eventName, "eventCustomMenuClose") == 0) {
+            CombatRadarOnNewRound();
+            CombatRadarSetPaused(false);
+        }
         HandleCustomMenu(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "option_")) {
@@ -2580,7 +2696,7 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
         CombatRadarSetBattleActive(false);
         HandleOrderAndStageSelect(nodeName, eventName, pArgs, numArgs);
         return true;
-    } else if (ContainsNoCase(nodeName, "user_win")) {
+    } else if (ContainsNoCase(nodeName, "user_win") || ContainsNoCase(nodeName, "user_lose")) {
         HandleUserWin(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "gallery_menu")) {
@@ -2737,7 +2853,7 @@ static void FlushPendingPracticePage() {
     char prefix[64] = {0};
     int cur = -1;
     EnterCriticalSection(&g_storyCs);
-    if (g_trnPendingPagePrefix[0] && (GetTickCount() - g_trnPendingPageTick) >= 35) {
+    if (g_trnPendingPagePrefix[0] && (GetTickCount() - g_trnPendingPageTick) >= 75) {
         strncpy(prefix, g_trnPendingPagePrefix, sizeof(prefix) - 1);
         prefix[sizeof(prefix) - 1] = '\0';
         g_trnPendingPagePrefix[0] = '\0';
@@ -2761,9 +2877,124 @@ void UiReaderTick() {
     Phase7Tick();
 }
 
+void UiReaderOnHighFreqGfxEvent(const char* eventName,
+                                const GFxValue* pArgs, uint32_t numArgs) {
+    if (!eventName) return;
+
+    if (strcmp(eventName, "eventTrainingScoreBoardSetScore") == 0) {
+        int idx = ArgInt(pArgs, numArgs, 0, -1);
+        int val = ArgInt(pArgs, numArgs, 1, 0);
+        if (idx >= 0 && idx < 6) {
+            g_trnScoreVals[idx] = val;
+            if (idx == g_trnScoreSlotTotalDmg && val > 0) {
+                g_p1ComboLastDmg = val;
+            }
+        }
+        return;
+    }
+
+    if (strcmp(eventName, "ChangePlayer1ComboAnimation") == 0) {
+        // Verified @0x489E63-0x489EA6 in kofxiii.exe:
+        //   arg[0] = style string ("combo" or "CCcombo")
+        //   arg[1] = combo hit count (number)
+        int count = (numArgs >= 2 && ArgIsNum(pArgs, numArgs, 1))
+                        ? ArgInt(pArgs, numArgs, 1, 0)
+                        : ArgInt(pArgs, numArgs, 0, 0);
+        if (count >= 2) {
+            g_p1ComboHits   = count;
+            g_p1ComboActive = true;
+            if (g_trnScoreSlotTotalDmg >= 0 && g_trnScoreSlotTotalDmg < 6 &&
+                g_trnScoreVals[g_trnScoreSlotTotalDmg] > 0) {
+                g_p1ComboLastDmg = g_trnScoreVals[g_trnScoreSlotTotalDmg];
+            }
+        }
+        return;
+    }
+
+    if (strcmp(eventName, "Player1ComboFinish") == 0) {
+        if (!g_p1ComboActive || g_p1ComboHits < 2) {
+            g_p1ComboActive  = false;
+            g_p1ComboHits    = 0;
+            g_p1ComboLastDmg = 0;
+            return;
+        }
+
+        int hits = g_p1ComboHits;
+        int dmg  = (g_trnScoreSlotTotalDmg >= 0 && g_trnScoreSlotTotalDmg < 6)
+                       ? g_trnScoreVals[g_trnScoreSlotTotalDmg]
+                       : 0;
+        if (dmg <= 0) dmg = g_p1ComboLastDmg;
+
+        g_p1ComboActive  = false;
+        g_p1ComboHits    = 0;
+        g_p1ComboLastDmg = 0;
+
+        // Suppress if a menu/overlay is open (e.g., reset triggered by opening Practice/Pause menu)
+        if (g_trnOpen || g_cmdOpen || g_overlapMenu.open || g_trialMenuOpen) {
+            return;
+        }
+
+        DWORD now = GetTickCount();
+        if (g_lastComboSpeakTick != 0 && (now - g_lastComboSpeakTick) < 180) {
+            return;
+        }
+
+        // Strict fidelity to the original game's visible HUD:
+        //   - Practice Mode with Attack Data panel ON (DISPLAY != OFF): hits + total combo damage
+        //   - Practice Mode with Attack Data panel OFF (default): hits only (combo counter is still on screen)
+        //   - Trial Mode (no numeric damage HUD on screen): hits only, non-interrupting
+        //   - Normal matches: silent (do not clutter live combat)
+        if (g_trnScoreBoardOpen) {
+            g_lastComboSpeakTick = now;
+            char buf[128];
+            if (dmg > 0) {
+                _snprintf(buf, sizeof(buf) - 1, T(STR_COMBO_HITS_DMG_FMT), hits, dmg);
+                LogEvent("COMBO", "Practice: %d hits, %d damage", hits, dmg);
+            } else {
+                _snprintf(buf, sizeof(buf) - 1, T(STR_COMBO_HITS_FMT), hits);
+                LogEvent("COMBO", "Practice: %d hits", hits);
+            }
+            buf[sizeof(buf) - 1] = '\0';
+            SpeechSpeakUtf8(buf, true);
+        } else if (g_inPracticeMode) {
+            g_lastComboSpeakTick = now;
+            char buf[96];
+            _snprintf(buf, sizeof(buf) - 1, T(STR_COMBO_HITS_FMT), hits);
+            buf[sizeof(buf) - 1] = '\0';
+            LogEvent("COMBO", "Practice (Attack Data OFF): %d hits", hits);
+            SpeechSpeakUtf8(buf, true);
+        } else if (g_trialStepCount > 0) {
+            g_lastComboSpeakTick = now;
+            char buf[96];
+            _snprintf(buf, sizeof(buf) - 1, T(STR_COMBO_HITS_FMT), hits);
+            buf[sizeof(buf) - 1] = '\0';
+            LogEvent("COMBO", "Trial: %d hits", hits);
+            SpeechSpeakUtf8(buf, false);
+        }
+        return;
+    }
+}
+
 void UiReaderOnExternalInterfaceResult(const char* methodName,
                                        const GFxValue* pArgs, uint32_t argCount,
                                        const GFxValue* pRetVal, const char* retStrUtf8) {
+    if (methodName && strcmp(methodName, "exGetPlayerSelectCharacter") == 0 && argCount >= 2 && pRetVal) {
+        int pid  = ArgInt(pArgs, argCount, 0, -1);
+        int slot = ArgInt(pArgs, argCount, 1, -1);
+        uint32_t rt = pRetVal->type & 0x1F;
+        if ((pid == 0 || pid == 1) && slot >= 0 && slot < 3 && rt == 3) {
+            int cid = (int)(pRetVal->nValue >= 0 ? (pRetVal->nValue + 0.5) : (pRetVal->nValue - 0.5));
+            if (cid >= 0 && cid <= 0x25) {
+                char cname[128];
+                ResolveCharacterName(cid, cname, sizeof(cname));
+                if (cname[0]) {
+                    char* dst = (pid == 1) ? g_p2TeamNames[slot] : g_p1TeamNames[slot];
+                    strncpy(dst, cname, sizeof(g_p1TeamNames[0]) - 1);
+                    dst[sizeof(g_p1TeamNames[0]) - 1] = '\0';
+                }
+            }
+        }
+    }
     Phase7OnExternalInterfaceResult(methodName, pArgs, argCount, pRetVal, retStrUtf8);
 }
 

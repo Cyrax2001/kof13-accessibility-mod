@@ -18,7 +18,7 @@ Full accessibility mod for **The King of Fighters XIII (Steam Edition)** designe
 Every menu and mode in KOF XIII is spoken cleanly with smart deduplication and zero clutter:
 - **Core Menus & Options:** Title screen, Main Menu, Arcade, Versus, Story, Mission, Practice, Tutorial, Online, Gallery, Player Data, Customize, Replays, System/Sound/Game/Display Options, and Button Config.
 - **Full Match Setup:** Controller Select, Character Select (all 38 fighters including DLC/EX), Color Select, natural-language Handicap Select, Team Order Select, and Stage Select (all 23 stages with verified artwork names + announces the resolved stage when picking *Random*).
-- **Practice, Trials & Command List:** Move lists in **descriptive** or **numpad** notation (`F7`), icon legend, 2-page Practice menu, Trial combo steps, and live in-battle Mission prompts.
+- **Practice, Trials & Command List:** Move lists in **descriptive** or **numpad** notation (`F7`), icon legend, 2-page Practice menu, Trial combo steps, live in-battle Mission prompts, and spoken 2+ hit combo readout in Practice (hits + total damage when Attack Data is visible) and Trial Mode (hits only).
 - **Story Mode & Gallery:** Visual-novel dialogue with speaker names, subtitles for all 21 WMV movies, Gallery artwork & Sound/BGM player, and detailed Battle Results.
 - **Customize, Records & Online:** Color Editor with real-time RGB color naming in the active language, all **183 visually verified Profile Icons**, Profile Messages, Player & Character Records, Offline Rankings, Replays, and every Online screen (Online Menu, Create Room, Search/Custom Settings, Room List, Room Lobby, Matching, Leaderboards, and Online Results).
 
@@ -30,7 +30,7 @@ Screen-reader speech stays completely silent during live combat so players can r
   - **Local 2P or Spectator / Replay:** Opponent radar tick automatically mutes, and projectiles pan symmetrically around the midpoint between both fighters.
 - **Opponent Radar Tick:** Stereo-panned pulse whose rate accelerates with proximity and whose pitch distinguishes **crouching**, **standing**, and **airborne** stances. Cycle 3 waveforms (*Bright*, *Crystal*, *Soft wood*) with `Shift+F5`.
 - **Projectiles (P1 & P2):** Continuous stereo-panned tone pitched higher for incoming threats.
-- **Guard, Hits & HUD Gauges:** Guard stance on/off feedback, crisp block hits, Guard Crush alert, distinct ground/air/throw/stun/counter hit signatures, plus stereo-panned health thresholds (50% / 25% / critical), Power stocks (1–5), and Hyper Drive (50% / 100%).
+- **Guard, Hits & HUD Gauges:** Guard stance on/off feedback, crisp block hits, Guard Crush alert, distinct ground/air/throw/stun/counter hit signatures, plus stereo-panned health thresholds (50% / 25% / critical), Power stocks (rising 1–5 and descending glissando 4–0), and Hyper Drive (rising 50% / 100% and descending glissando 75% / 50% / 25% / 0%) queued sequentially per player with Power Gauge priority.
 
 ### 3. Built-In Audio Description (`Shift+F8` / `F6`)
 - **38 Character Select portraits** described automatically after a brief ~360 ms cursor pause.
@@ -38,7 +38,7 @@ Screen-reader speech stays completely silent during live combat so players can r
 - **21 Pre-rendered WMV movies** (Openings, Story cutscenes, and all Arcade Endings) timed cleanly alongside subtitles with spoiler-free continuity.
 
 ### 4. Native 9-Language Localization
-All **961 localized strings** (8,649 strings total across 9 languages) — UI labels, command notation, RGB color names, 183 profile icons, and full Audio Description — are compiled directly into `dinput8.dll` and automatically follow KOF XIII's live in-game language setting.
+All **964 localized strings** (8,676 strings total across 9 languages) — UI labels, command notation, RGB color names, 183 profile icons, and full Audio Description — are compiled directly into `dinput8.dll` and automatically follow KOF XIII's live in-game language setting.
 
 ---
 
@@ -70,7 +70,7 @@ Set `Language=auto` (default) in `kof13_a11y.ini` to follow the game's language 
 
 ## Installation
 
-1. Download the latest `KOF13_Accessibility_Mod_v1.0.0.zip` from the [GitHub Releases page](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest) (or build from source below).
+1. Download the latest `KOF13_Accessibility_Mod_v1.1.0.zip` from the [GitHub Releases page](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest) (or build from source below).
 2. Open your *The King of Fighters XIII* Steam installation folder (usually `C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII`).
 3. Extract all DLL files from the ZIP (**`dinput8.dll`**, **`Tolk.dll`**, **`nvdaControllerClient32.dll`**, **`SAAPI32.dll`**, and **`dolapi32.dll`**) into that folder, right next to `kofxiii.exe`.
    - Direct support for **NVDA, JAWS, System Access, Dolphin SuperNova, Window-Eyes, ZoomText**, and automatic **Windows SAPI5** fallback works out of the box with no extra downloads.
@@ -166,7 +166,7 @@ kof13-accessibility-mod/
     ├── crt_minimal.cpp          # Minimal zero-external-CRT runtime helpers
     ├── dinput8.def              # Proxy DLL export definitions
     └── locales/
-        ├── loc_types.h          # Compile-time-verified LocalePack schema (961 entries)
+        ├── loc_types.h          # Compile-time-verified LocalePack schema (964 entries)
         └── loc_{ja,en,de,it,es,fr,zh_cn,zh_tw,ko}.cpp
 ```
 

@@ -25,3 +25,7 @@ struct KofBattleResultData {
     char rank[4];        // "SS", "S", "A", "B", "C"
 };
 bool KofReadBattleResult(KofBattleResultData* out);
+
+// Verified GameData::PlayerSlot team roster (read-only from RVA 0x00431E1C, verified @0x4EB1D8)
+// Returns true if GameData is initialized and count >= 1; outCharIds[0..count-1] receive fighter IDs.
+bool KofReadPlayerTeamCharacters(int pid, int outCharIds[3], int* outCount);

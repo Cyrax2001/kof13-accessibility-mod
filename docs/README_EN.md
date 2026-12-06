@@ -1,4 +1,4 @@
-# KOF XIII Accessibility Mod (v1.0)
+# KOF XIII Accessibility Mod (v1.1)
 
 Full accessibility mod for **The King of Fighters XIII (Steam Edition)** built for blind and low-vision players.
 
@@ -16,7 +16,7 @@ Ships as a single self-contained proxy DLL (`dinput8.dll`) providing full screen
 ### 1. Full Screen-Reader Support (NVDA, JAWS, Tolk & SAPI5)
 - **Menus & Options:** Title screen, Main Menu, every submenu (Arcade, Versus, Story, Mission, Practice, Tutorial, Online, Gallery, Player Data, Customize, Replays, Options, and Button Config).
 - **Full Match Setup:** Controller Select, Character Select (all 38 fighters including DLC/EX), Color Select, natural-language Handicap Select, Team Order Select, and Stage Select (all 23 stages with verified artwork names + announces the chosen stage when picking *Random*).
-- **Practice, Trials & Command List:** Move lists in descriptive or numpad notation (`F7`), icon legend, 2-page Practice menu, Trial combo steps, and live in-battle missions.
+- **Practice, Trials & Command List:** Move lists in descriptive or numpad notation (`F7`), icon legend, 2-page Practice menu, Trial combo steps, live in-battle missions, and spoken 2+ hit combo readout in Practice (hits + total damage when Attack Data is visible) and Trial Mode (hits only).
 - **Story Mode & Gallery:** Visual-novel dialogue with speaker names, subtitles for all 21 WMV movies, artwork & sound/BGM gallery, and full battle results.
 - **Customize, Records & Online:** Color Editor with real-time RGB color naming in the active language, all 183 visually verified Profile Icons, Profile Messages, Player & Character Records, Offline Rankings, Replays, and every Online screen (Online Menu, Create Room, Search/Custom Settings, Room List, Room Lobby, Matching, Leaderboards, and Online Results).
 
@@ -30,7 +30,7 @@ Screen-reader speech stays completely silent during live combat; tactical feedba
 - **Projectiles (P1 & P2):** Continuous stereo-panned hum pitched higher for incoming threats.
 - **Guard & Defense:** Subtle guard-stance on/off feedback when holding/releasing Back, crisp block impacts, and a distinct Guard Crush warning.
 - **Hits:** Distinct audio signatures for ground hits, air hits, throws, stun, and counters.
-- **HUD Gauges (P1 Left / P2 Right):** Cues at 50%, 25%, and critical health, Power stock gains (1–5), and Hyper Drive at 50% and 100%.
+- **HUD Gauges (P1 Left / P2 Right):** Cues at 50%, 25%, and critical health, Power stocks (rising 1–5 and descending glissando 4–0), and Hyper Drive (rising 50% / 100% and descending glissando 75% / 50% / 25% / 0%), queued sequentially per player with Power Gauge priority.
 
 ### 3. Built-in Audio Description (`Shift+F8` / `F6`)
 - **38 Character Select portraits** spoken after a brief ~360 ms cursor pause.
@@ -53,7 +53,7 @@ All UI text, command notation, RGB color names, 183 profile icons, and full Audi
 
 ## Installation
 
-1. Download `KOF13_Accessibility_Mod_v1.0.0.zip` from the [GitHub Releases page](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest).
+1. Download `KOF13_Accessibility_Mod_v1.1.0.zip` from the [GitHub Releases page](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest).
 2. Open your Steam installation folder for *The King of Fighters XIII* (typically `C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII`).
 3. Extract all DLL files from the ZIP (**`dinput8.dll`**, **`Tolk.dll`**, **`nvdaControllerClient32.dll`**, **`SAAPI32.dll`**, and **`dolapi32.dll`**) into that folder (right next to `kofxiii.exe`).
    - Direct support for **NVDA, JAWS, System Access, Dolphin SuperNova, Window-Eyes, and ZoomText** (plus automatic **Windows SAPI5** fallback) is bundled and ready out of the box.

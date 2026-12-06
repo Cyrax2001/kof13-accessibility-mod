@@ -10,8 +10,8 @@ const LocalePack g_locale_de = {
     // --- 1. UI, Menus, Hotkeys, Combat Audio, Options, Phase 7 ---
     {
         // Boot & Hotkeys
-        "KOF 13 Barrierefreiheits-Mod Version 1.0 geladen. Screenreader: %s.",
-        "KOF 13 Barrierefreiheits-Mod Version 1.0 mit Hook-Warnung geladen. Screenreader: %s.",
+        "KOF 13 Barrierefreiheits-Mod Version 1.1 geladen. Screenreader: %s.",
+        "KOF 13 Barrierefreiheits-Mod Version 1.1 mit Hook-Warnung geladen. Screenreader: %s.",
         "Tastenkürzel des Mods: F1, Kurzhilfe. "
         "F2, Kampfaudio-Kategorie wechseln; F3 und F4, Lautstärke verringern oder erhöhen; F5, Hörprobe; Umschalt plus F5, Radarklang wechseln. "
         "F6, aktuellen Bildschirm oder Audiodeskription vorlesen. "
@@ -505,7 +505,10 @@ const LocalePack g_locale_de = {
         "Vorbereitung abgeschlossen",
         "Online-Kampfergebnis. Erhaltene Punkte: %d.%s%s",
         " Rang aufgestiegen!",
-        " Stufe aufgestiegen!"
+        " Stufe aufgestiegen!",
+        "%d Treffer, %d Schaden",
+        "%d Treffer",
+        "Noch keine Einträge."
     },
 
     // --- 2. Command Formatter — Descriptive (53 rules) ---

@@ -514,6 +514,11 @@ enum StrId : int {
     STR_P7_ON_RANK_UP,
     STR_P7_ON_LEVEL_UP,
 
+    // v1.0.2 additions: Practice/Trial combo readout & empty offline ranking fallback
+    STR_COMBO_HITS_DMG_FMT,       // "%d", "%d"
+    STR_COMBO_HITS_FMT,           // "%d"
+    STR_P7_RANK_EMPTY,
+
     STR_COUNT
 };
 

@@ -46,7 +46,7 @@ void SaveDefaultConfigIfMissing(const wchar_t* iniPath) {
 
     const char* defIni =
         "; ==========================================================\r\n"
-        "; KOF XIII Accessibility Mod v1.0 - Configuration\r\n"
+        "; KOF XIII Accessibility Mod v1.1 - Configuration\r\n"
         "; ==========================================================\r\n"
         "[General]\r\n"
         "Enabled=1\r\n"

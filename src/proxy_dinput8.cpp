@@ -110,7 +110,7 @@ static DWORD WINAPI ModMainThread(LPVOID) {
     LoadModConfig(iniPath);
     LogInit(logPath);
     LogInfo("==========================================================");
-    LogInfo("KOF XIII Accessibility Mod v1.0 (9-Language Edition)");
+    LogInfo("KOF XIII Accessibility Mod v1.1.0 (9-Language Edition)");
     LogInfo("==========================================================");
     LogEnvironmentInfo((uintptr_t)GetModuleHandleW(nullptr), (uintptr_t)g_selfModule);
     I18nInit(g_config.language);

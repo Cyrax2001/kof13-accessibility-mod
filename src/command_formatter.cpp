@@ -74,6 +74,16 @@ void FormatCommandTokens(const char* in, char* out, size_t outSize, bool numpadM
 
     for (size_t i = 0; i < len && j + 1 < outSize; ) {
         if (in[i] == '[') {
+            // Special [MODE] token used in Tutorial MAX Cancel objectives -> "Hyper Drive (LK+HP)" in active language
+            if (i + 6 <= len && strncmp(in + i, "[MODE]", 6) == 0) {
+                char modeBuf[128];
+                _snprintf(modeBuf, sizeof(modeBuf) - 1, "%s (%s)",
+                          T(STR_CAT_DRIVE), numpadMode ? I18nCmdNumpad(19) : I18nCmdDesc(19));
+                modeBuf[sizeof(modeBuf) - 1] = '\0';
+                AppendTokenText(out, j, outSize, modeBuf);
+                i += 6;
+                continue;
+            }
             bool matched = false;
             for (int r = 0; r < kCmdRuleCount; r++) {
                 size_t plen = strlen(MOTION_PATTERNS[r]);
@@ -86,6 +96,20 @@ void FormatCommandTokens(const char* in, char* out, size_t outSize, bool numpadM
                 }
             }
             if (matched) continue;
+        }
+
+        // Sequence arrows ⇒ (E2 87 92) or → (E2 86 92) -> localized ", then " / ", luego "
+        if (i + 3 <= len && (unsigned char)in[i] == 0xE2 &&
+            ((unsigned char)in[i + 1] == 0x87 || (unsigned char)in[i + 1] == 0x86) &&
+            (unsigned char)in[i + 2] == 0x92) {
+            while (j > 0 && out[j - 1] == ' ') j--;
+            const char* conn = T(STR_TRIAL_THEN);
+            for (size_t k = 0; conn && conn[k] != '\0' && j + 1 < outSize; k++) {
+                out[j++] = conn[k];
+            }
+            i += 3;
+            while (i < len && in[i] == ' ') i++;
+            continue;
         }
 
         // Full-width Japanese parentheses （ ） -> space/ignore cleanly

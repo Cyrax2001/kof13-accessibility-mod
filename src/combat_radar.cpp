@@ -43,8 +43,9 @@ static constexpr uintptr_t OFF_PC_CUR_GUARD         = 0x6C; // float
 static constexpr uintptr_t OFF_PC_MAX_CC            = 0xC0; // float (Hyper Drive max)
 static constexpr uintptr_t OFF_PC_CUR_CC            = 0xC8; // float (Hyper Drive cur)
 static constexpr uintptr_t OFF_PC_HD_INACTIVE_FLAG  = 0xD4; // uint8_t (0 while HD active)
-static constexpr uintptr_t OFF_PC_POWER_SUB         = 0xD8; // float (0..100)
-static constexpr uintptr_t OFF_PC_POWER_STOCKS      = 0xDC; // int32_t (0..5)
+static constexpr uintptr_t OFF_PC_POWER_SUB         = 0xD8; // float (0..100; reaches 100.0 at MAX stock!)
+static constexpr uintptr_t OFF_PC_POWER_STOCKS      = 0xDC; // uint32_t (0..maxStock-1)
+static constexpr uintptr_t OFF_PC_POWER_MAX_M1      = 0xE0; // int32_t (maxStock - 1, verified @0x4EA95B)
 
 // AvatarHolder -> AvatarProxy -> FighterCore chain (disassembled from 0x40D260, 0x40D7A0, 0x4174B0)
 static constexpr uintptr_t OFF_HOLDER_AVATAR        = 0x08;
@@ -166,9 +167,15 @@ struct PlayerHudTracker {
     bool    hitCrit;
     float   lastHpRatio;
     int32_t lastPowerStocks;
+    int32_t pendingPowerStocks;
+    DWORD   pendingPowerSinceMs;
     float   lastDriveRatio;
     bool    driveHit50;
     bool    driveHit100;
+    bool    driveDrop75;
+    bool    driveDrop50;
+    bool    driveDrop25;
+    bool    driveDrop0;
 };
 
 enum BattlePlayerRole {
@@ -186,6 +193,7 @@ static volatile LONG     g_resetRequested   = 0;
 static uintptr_t         g_exeBase          = 0;
 
 static PlayerHudTracker  g_hud[2];
+static DWORD             g_gaugeQueueEndMs[2] = {0, 0};
 static DWORD             g_lastTickMs       = 0;
 static DWORD             g_previewMuteUntil = 0;
 static DWORD             g_resumeUnmuteAt   = 0; // 350ms grace window after menu close to prevent stray ticks
@@ -265,6 +273,7 @@ static bool ReadFighterSnapshot(int pid, FighterSnapshot* out) {
     uint8_t hdInact  = *(const uint8_t*)(pPlayer + OFF_PC_HD_INACTIVE_FLAG);
     float   powSub   = *(const float*)(pPlayer + OFF_PC_POWER_SUB);
     int32_t powStk   = *(const int32_t*)(pPlayer + OFF_PC_POWER_STOCKS);
+    int32_t maxStkM1 = *(const int32_t*)(pPlayer + OFF_PC_POWER_MAX_M1);
 
     uintptr_t pHolder = *(const uintptr_t*)(pPlayer + OFF_PC_AVATAR_HOLDER);
     if (!IsValidPtr(pHolder, 0x10)) return false;
@@ -296,6 +305,20 @@ static bool ReadFighterSnapshot(int pid, FighterSnapshot* out) {
         }
     }
 
+    int32_t maxStk = maxStkM1 + 1;
+    if (maxStk < 1) maxStk = 1;
+    if (maxStk > 5) maxStk = 5;
+    if (powStk < 0) powStk = 0;
+    if (powStk > 5) powStk = 5;
+    float clampedSub = ClampF(powSub, 0.0f, 100.0f);
+    // Exact KOF XIII formula (GetPlayerPowerValue @0x4EA990):
+    //   totalPower = powerBase + (powerSub / 100.0).
+    // At MAX (and when set via Practice Menu), powerBase stops at (maxStock - 1) and powerSub == 100.0!
+    float totalPower = (float)powStk + (clampedSub * 0.01f);
+    int32_t trueStocks = (int32_t)(totalPower + 0.001f);
+    if (trueStocks < 0) trueStocks = 0;
+    if (trueStocks > maxStk) trueStocks = maxStk;
+
     out->valid       = true;
     out->curHP       = curHP;
     out->maxHP       = maxHP;
@@ -303,8 +326,8 @@ static bool ReadFighterSnapshot(int pid, FighterSnapshot* out) {
     out->guardRatio  = (maxGuard > 0) ? ClampF(curGuard / (float)maxGuard, 0.0f, 1.0f) : 1.0f;
     out->driveRatio  = (maxCC > 0.0f) ? ClampF(curCC / maxCC, 0.0f, 1.0f) : 0.0f;
     out->hdActive    = (hdInact == 0 && maxCC > 0.0f && curCC > 0.0f);
-    out->powerStocks = (powStk < 0) ? 0 : (powStk > 5 ? 5 : powStk);
-    out->powerSub    = ClampF(powSub, 0.0f, 100.0f);
+    out->powerStocks = trueStocks;
+    out->powerSub    = clampedSub;
     out->posX        = wx;
     out->posY        = wy;
     out->stateNo     = stateNo;
@@ -407,6 +430,45 @@ static void PlayPowerStockCue(int pid, int stock, int delayOffsetMs = 0) {
     }
 }
 
+static void PlayPowerStockDownCue(int pid, int remainingStock, int delayOffsetMs = 0) {
+    // remainingStock in [0..4]: same harp/bell timbre as rising Power Gauge,
+    // distinguished by a subtle downward glissando reflecting the remaining level!
+    if (remainingStock < 0 || remainingStock > 4) return;
+    float vol = VolumeToScale(g_config.combatPowerVolume);
+    if (vol <= 0.001f) return;
+
+    const float pan  = (pid == 0) ? -0.82f : 0.82f;
+    const float gain = ((pid == 0) ? 0.90f : 0.68f) * vol;
+
+    switch (remainingStock) {
+        case 4:
+            // Dropped to 4 stocks: gentle downward glissando on G5->F5 + B5->A5
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 783.99f, 170, pan, gain * 0.66f, delayOffsetMs + 0,  698.46f);
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 987.77f, 175, pan, gain * 0.52f, delayOffsetMs + 22, 880.00f);
+            break;
+        case 3:
+            // Dropped to 3 stocks: gentle downward glissando on E5->D5 + G#5->F#5
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 659.25f, 170, pan, gain * 0.66f, delayOffsetMs + 0,  587.33f);
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 830.61f, 175, pan, gain * 0.52f, delayOffsetMs + 22, 739.99f);
+            break;
+        case 2:
+            // Dropped to 2 stocks: gentle downward glissando on D5->C5 + A5->G5
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 587.33f, 170, pan, gain * 0.70f, delayOffsetMs + 0,  523.25f);
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 880.00f, 175, pan, gain * 0.52f, delayOffsetMs + 22, 783.99f);
+            break;
+        case 1:
+            // Dropped to 1 stock: gentle downward glissando on C5->B4 + soft octave C6->B5
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 523.25f, 175, pan, gain * 0.76f, delayOffsetMs + 0,  493.88f);
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 1046.50f, 145, pan, gain * 0.28f, delayOffsetMs + 0, 987.77f);
+            break;
+        case 0:
+            // Dropped to 0 stocks (empty): low soft downward glissando A4->F#4 + E4->C#4
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 440.00f, 185, pan, gain * 0.72f, delayOffsetMs + 0,  369.99f);
+            AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 329.63f, 190, pan, gain * 0.54f, delayOffsetMs + 18, 277.18f);
+            break;
+    }
+}
+
 static void PlayDriveCue(int pid, bool isFullMax, int delayOffsetMs = 0) {
     // Hyper Drive (HD/CC) gauge: expressive rising harmonic ENERGY GLISSANDOS
     // (sounds like energy charging/surging — 0% like harp bells or low health drops!)
@@ -428,6 +490,40 @@ static void PlayDriveCue(int pid, bool isFullMax, int delayOffsetMs = 0) {
         AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 739.99f, 250, pan, gain * 0.56f, delayOffsetMs + 150, 1108.73f);
         AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 1108.73f, 260, pan, gain * 0.48f, delayOffsetMs + 165, 1479.98f);
         AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD,   1479.98f, 270, pan, gain * 0.36f, delayOffsetMs + 180, 0.0f);
+    }
+}
+
+static void PlayDriveDownCue(int pid, int tier, int delayOffsetMs = 0) {
+    // Hyper Drive draining / spent (tier: 3=75%, 2=50%, 1=25%, 0=0% empty):
+    // Same energy-sweep timbre, with a subtle downward glissando stepping lower as remaining bar drops!
+    if (tier < 0 || tier > 3) return;
+    float vol = VolumeToScale(g_config.combatDriveVolume);
+    if (vol <= 0.001f) return;
+
+    const float pan  = (pid == 0) ? -0.82f : 0.82f;
+    const float gain = ((pid == 0) ? 0.86f : 0.64f) * vol;
+
+    switch (tier) {
+        case 3:
+            // 75% remaining: crisp high downward glide (A5->F#5 + E6->C#6)
+            AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 880.00f,  145, pan, gain * 0.58f, delayOffsetMs + 0, 739.99f);
+            AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 1318.51f, 140, pan, gain * 0.36f, delayOffsetMs + 0, 1108.73f);
+            break;
+        case 2:
+            // 50% remaining: mid downward glide (E5->C#5 + B5->G#5)
+            AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 659.25f,  155, pan, gain * 0.62f, delayOffsetMs + 0, 554.37f);
+            AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 987.77f,  150, pan, gain * 0.38f, delayOffsetMs + 0, 830.61f);
+            break;
+        case 1:
+            // 25% remaining: low-mid downward glide (B4->G4 + F#5->D5)
+            AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 493.88f,  165, pan, gain * 0.66f, delayOffsetMs + 0, 392.00f);
+            AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 739.99f,  160, pan, gain * 0.40f, delayOffsetMs + 0, 587.33f);
+            break;
+        case 0:
+            // 0% empty (Hyper Drive ended / fully spent): deeper closing downward glide (F#4->B3 + C#5->F#4)
+            AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 369.99f,  195, pan, gain * 0.72f, delayOffsetMs + 0, 246.94f);
+            AudioSynthPlayNote(AUDIO_WAVE_ENERGY_SWEEP, 554.37f,  190, pan, gain * 0.44f, delayOffsetMs + 0, 369.99f);
+            break;
     }
 }
 
@@ -676,6 +772,7 @@ static void ResetTrackers() {
     g_lastHitMs[0]        = g_lastHitMs[1]        = 0;
     g_lastThrowMs[0]      = g_lastThrowMs[1]      = 0;
     g_lastStunMs[0]       = g_lastStunMs[1]       = 0;
+    g_gaugeQueueEndMs[0]  = g_gaugeQueueEndMs[1]  = 0;
     memset(g_guardStance, 0, sizeof(g_guardStance));
     if (g_projCsInit) {
         EnterCriticalSection(&g_projCs);
@@ -762,23 +859,84 @@ static void UpdateTrackedProjectilesAudio(const FighterSnapshot& p1, const Fight
     LeaveCriticalSection(&g_projCs);
 }
 
-static void UpdateHudCuesForPlayer(int pid, const FighterSnapshot& s) {
+static int ScheduleGaugeSlot(int pid, DWORD now, int cueDurMs) {
+    if (pid < 0 || pid > 1) return 0;
+    int delayMs = 0;
+    if (g_gaugeQueueEndMs[pid] != 0 && (int32_t)(g_gaugeQueueEndMs[pid] - now) > 0) {
+        delayMs = (int)(g_gaugeQueueEndMs[pid] - now);
+        if (delayMs > 650) delayMs = 650;
+    }
+    g_gaugeQueueEndMs[pid] = now + (DWORD)delayMs + (DWORD)cueDurMs + 35u;
+    return delayMs;
+}
+
+static int GetPowerUpCueDurationMs(int stock) {
+    switch (stock) {
+        case 1: return 190;
+        case 2: return 225;
+        case 3: return 265;
+        case 4: return 280;
+        case 5: return 360;
+        default: return 200;
+    }
+}
+
+static void UpdateHudCuesForPlayer(int pid, const FighterSnapshot& s, DWORD now) {
     PlayerHudTracker& tr = g_hud[pid];
 
     if (!tr.initialized) {
-        tr.initialized     = true;
-        tr.lastHpRatio     = s.hpRatio;
-        tr.hit50           = (s.hpRatio <= 0.50f);
-        tr.hit25           = (s.hpRatio <= 0.25f);
-        tr.hitCrit         = (s.hpRatio <= 0.12f);
-        tr.lastPowerStocks = s.powerStocks;
-        tr.lastDriveRatio  = s.driveRatio;
-        tr.driveHit50      = (s.driveRatio >= 0.50f);
-        tr.driveHit100     = (s.driveRatio >= 0.995f);
+        tr.initialized         = true;
+        tr.lastHpRatio         = s.hpRatio;
+        tr.hit50               = (s.hpRatio <= 0.50f);
+        tr.hit25               = (s.hpRatio <= 0.25f);
+        tr.hitCrit             = (s.hpRatio <= 0.12f);
+        tr.lastPowerStocks     = s.powerStocks;
+        tr.pendingPowerStocks  = s.powerStocks;
+        tr.pendingPowerSinceMs = 0;
+        tr.lastDriveRatio      = s.driveRatio;
+        tr.driveHit50          = (s.driveRatio >= 0.50f);
+        tr.driveHit100         = (s.driveRatio >= 0.995f);
+        tr.driveDrop75         = (s.driveRatio <= 0.75f);
+        tr.driveDrop50         = (s.driveRatio <= 0.50f);
+        tr.driveDrop25         = (s.driveRatio <= 0.25f);
+        tr.driveDrop0          = (s.driveRatio <= 0.01f);
         return;
     }
 
-    // 1. Health bar thresholds (reset cleanly if HP regenerates in Practice or next fighter enters)
+    // Priority 1: Power Gauge stocks (1..5 rising = normal chords; 4..0 falling = subtle downward glissando).
+    // 45ms stability debounce silently filters Practice Mode's 1-frame (16ms) INFINITE gauge dip+refill
+    // while remaining imperceptible on real stock gains/spends!
+    if (s.powerStocks == tr.lastPowerStocks) {
+        tr.pendingPowerStocks  = s.powerStocks;
+        tr.pendingPowerSinceMs = 0;
+    } else {
+        if (s.powerStocks != tr.pendingPowerStocks || tr.pendingPowerSinceMs == 0) {
+            tr.pendingPowerStocks  = s.powerStocks;
+            tr.pendingPowerSinceMs = now;
+        }
+        if ((now - tr.pendingPowerSinceMs) >= 45) {
+            if (s.powerStocks > tr.lastPowerStocks && s.powerStocks >= 1 && s.powerStocks <= 5) {
+                int delay = (g_config.combatPowerVolume > 0)
+                    ? ScheduleGaugeSlot(pid, now, GetPowerUpCueDurationMs(s.powerStocks))
+                    : 0;
+                PlayPowerStockCue(pid, s.powerStocks, delay);
+                LogEvent("COMBAT", "P%d Power stock=%d%s", pid + 1, (int)s.powerStocks,
+                         delay > 0 ? " (queued)" : "");
+            } else if (s.powerStocks < tr.lastPowerStocks && s.powerStocks >= 0 && s.powerStocks <= 4) {
+                int delay = (g_config.combatPowerVolume > 0)
+                    ? ScheduleGaugeSlot(pid, now, 205)
+                    : 0;
+                PlayPowerStockDownCue(pid, s.powerStocks, delay);
+                LogEvent("COMBAT", "P%d Power stock DOWN=%d%s", pid + 1, (int)s.powerStocks,
+                         delay > 0 ? " (queued)" : "");
+            }
+            tr.lastPowerStocks     = s.powerStocks;
+            tr.pendingPowerStocks  = s.powerStocks;
+            tr.pendingPowerSinceMs = 0;
+        }
+    }
+
+    // Priority 2: Health bar thresholds (reset cleanly if HP regenerates in Practice or next fighter enters)
     if (s.hpRatio > tr.lastHpRatio + 0.08f) {
         if (s.hpRatio > 0.55f) tr.hit50   = false;
         if (s.hpRatio > 0.30f) tr.hit25   = false;
@@ -802,7 +960,11 @@ static void UpdateHudCuesForPlayer(int pid, const FighterSnapshot& s) {
             newlyCrossed = 0;
         }
         if (newlyCrossed >= 0) {
-            PlayHealthCue(pid, newlyCrossed);
+            int hpDur = (newlyCrossed == 2) ? 330 : (newlyCrossed == 1 ? 305 : 200);
+            int delay = (g_config.combatHealthVolume > 0)
+                ? ScheduleGaugeSlot(pid, now, hpDur)
+                : 0;
+            PlayHealthCue(pid, newlyCrossed, delay);
             LogEvent("COMBAT", "P%d HP alert=%s (hp=%d/%d %.0f%%)",
                      pid + 1,
                      newlyCrossed == 2 ? "CRIT_1HIT" : (newlyCrossed == 1 ? "25%" : "50%"),
@@ -811,27 +973,66 @@ static void UpdateHudCuesForPlayer(int pid, const FighterSnapshot& s) {
     }
     tr.lastHpRatio = s.hpRatio;
 
-    // 2. Power Gauge stocks (1..5)
-    if (s.powerStocks > tr.lastPowerStocks && s.powerStocks >= 1 && s.powerStocks <= 5) {
-        PlayPowerStockCue(pid, s.powerStocks);
-        LogEvent("COMBAT", "P%d Power stock=%d", pid + 1, (int)s.powerStocks);
+    // Priority 3: Hyper Drive (HD/CC) Gauge:
+    //    - Rising: 50% & 100% normal upward energy sweeps
+    //    - Falling (Drive Cancel spend or active Hyper Drive continuous drain):
+    //      75% -> 50% -> 25% -> 0% subtle downward glissandos so you hear remaining bar in real time!
+    // If Power Gauge is currently in its 45ms stability debounce window, hold Hyper Drive evaluation
+    // until Power settles so Power Gauge ALWAYS wins priority when both change together!
+    if (tr.pendingPowerSinceMs != 0) {
+        return;
     }
-    tr.lastPowerStocks = s.powerStocks;
 
-    // 3. Hyper Drive (HD/CC) Gauge (50% & 100% — only trigger while actively filling up, never while draining)
     if (s.driveRatio < 0.42f) tr.driveHit50  = false;
     if (s.driveRatio < 0.90f) tr.driveHit100 = false;
+
+    if (s.driveRatio > 0.79f) tr.driveDrop75 = false;
+    if (s.driveRatio > 0.54f) tr.driveDrop50 = false;
+    if (s.driveRatio > 0.29f) tr.driveDrop25 = false;
+    if (s.driveRatio > 0.05f) tr.driveDrop0  = false;
 
     if (s.driveRatio > tr.lastDriveRatio + 0.0005f) {
         if (!tr.driveHit100 && s.driveRatio >= 0.995f) {
             tr.driveHit100 = true;
             tr.driveHit50  = true;
-            PlayDriveCue(pid, true);
-            LogEvent("COMBAT", "P%d HyperDrive=100%% (MAX)", pid + 1);
+            int delay = (g_config.combatDriveVolume > 0)
+                ? ScheduleGaugeSlot(pid, now, 410)
+                : 0;
+            PlayDriveCue(pid, true, delay);
+            LogEvent("COMBAT", "P%d HyperDrive=100%% (MAX)%s", pid + 1, delay > 0 ? " (queued)" : "");
         } else if (!tr.driveHit50 && s.driveRatio >= 0.50f) {
             tr.driveHit50 = true;
-            PlayDriveCue(pid, false);
-            LogEvent("COMBAT", "P%d HyperDrive=50%%", pid + 1);
+            int delay = (g_config.combatDriveVolume > 0)
+                ? ScheduleGaugeSlot(pid, now, 210)
+                : 0;
+            PlayDriveCue(pid, false, delay);
+            LogEvent("COMBAT", "P%d HyperDrive=50%%%s", pid + 1, delay > 0 ? " (queued)" : "");
+        }
+    } else if (s.driveRatio < tr.lastDriveRatio - 0.0005f) {
+        // Trigger ONLY the lowest newly crossed threshold in this tick so sudden drops (e.g. 100%->50%) play once cleanly
+        int droppedTier = -1;
+        if (!tr.driveDrop0 && s.driveRatio <= 0.01f) {
+            tr.driveDrop0 = tr.driveDrop25 = tr.driveDrop50 = tr.driveDrop75 = true;
+            droppedTier = 0;
+        } else if (!tr.driveDrop25 && s.driveRatio <= 0.25f) {
+            tr.driveDrop25 = tr.driveDrop50 = tr.driveDrop75 = true;
+            droppedTier = 1;
+        } else if (!tr.driveDrop50 && s.driveRatio <= 0.50f) {
+            tr.driveDrop50 = tr.driveDrop75 = true;
+            droppedTier = 2;
+        } else if (!tr.driveDrop75 && s.driveRatio <= 0.75f) {
+            tr.driveDrop75 = true;
+            droppedTier = 3;
+        }
+        if (droppedTier >= 0) {
+            int hdDur = (droppedTier == 0) ? 195 : 165;
+            int delay = (g_config.combatDriveVolume > 0)
+                ? ScheduleGaugeSlot(pid, now, hdDur)
+                : 0;
+            PlayDriveDownCue(pid, droppedTier, delay);
+            static const int kDropPct[4] = { 0, 25, 50, 75 };
+            LogEvent("COMBAT", "P%d HyperDrive DOWN=%d%% (hdActive=%d)%s",
+                     pid + 1, kDropPct[droppedTier], s.hdActive ? 1 : 0, delay > 0 ? " (queued)" : "");
         }
     }
     tr.lastDriveRatio = s.driveRatio;
@@ -1192,8 +1393,8 @@ void CombatRadarTick() {
 
     DWORD now = GetTickCount();
     if (g_config.combatHudCues) {
-        UpdateHudCuesForPlayer(0, p1);
-        UpdateHudCuesForPlayer(1, p2);
+        UpdateHudCuesForPlayer(0, p1, now);
+        UpdateHudCuesForPlayer(1, p2, now);
     }
 
     UpdateGuardStanceForPlayer(0, p1, p2, now);

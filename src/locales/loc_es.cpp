@@ -10,8 +10,8 @@ const LocalePack g_locale_es = {
     // --- 1. UI, Menus, Hotkeys, Combat Audio, Options, Phase 7 ---
     {
         // Boot & Hotkeys
-        "Mod de accesibilidad KOF 13 versión 1.0 cargado. Lector: %s.",
-        "Mod de accesibilidad KOF 13 versión 1.0 cargado con advertencia de hooks. Lector: %s.",
+        "Mod de accesibilidad KOF 13 versión 1.1 cargado. Lector: %s.",
+        "Mod de accesibilidad KOF 13 versión 1.1 cargado con advertencia de hooks. Lector: %s.",
         "Atajos del mod: F1, ayuda rápida. "
         "F2, cambiar categoría de audio de combate; F3 y F4, bajar o subir volumen; F5, muestra; Shift más F5, cambiar sonido del radar. "
         "F6, leer pantalla actual o audiodescripción. "
@@ -505,7 +505,10 @@ const LocalePack g_locale_es = {
         "Preparación completada",
         "Resultado del combate online. Puntos obtenidos: %d.%s%s",
         " ¡Subiste de rango!",
-        " ¡Subiste de nivel!"
+        " ¡Subiste de nivel!",
+        "%d golpes, %d de daño",
+        "%d golpes",
+        "Sin registros."
     },
 
     // --- 2. Command Formatter — Descriptive (52 rules) ---

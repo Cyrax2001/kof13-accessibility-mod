@@ -24,6 +24,10 @@ void UiReaderReset();
 bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
                         const GFxValue* pArgs, uint32_t numArgs);
 
+// Lightweight non-logged callback for selected high-frequency HUD events (Practice ScoreBoard & Combo)
+void UiReaderOnHighFreqGfxEvent(const char* eventName,
+                                const GFxValue* pArgs, uint32_t numArgs);
+
 // Called from ExternalInterfaceHandler::Callback for relevant Flash->Lua calls
 void UiReaderOnExternalInterface(const char* methodName,
                                  const GFxValue* pArgs, uint32_t argCount);

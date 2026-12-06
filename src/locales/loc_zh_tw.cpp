@@ -10,8 +10,8 @@ const LocalePack g_locale_zh_tw = {
     // --- 1. UI, Menus, Hotkeys, Combat Audio, Options, Phase 7 ---
     {
         // Boot & Hotkeys
-        "拳皇13無障礙模組 1.0 版已載入。語音引擎：%s。",
-        "拳皇13無障礙模組 1.0 版已載入，但掛鉤有警告。語音引擎：%s。",
+        "拳皇13無障礙模組 1.1 版已載入。語音引擎：%s。",
+        "拳皇13無障礙模組 1.1 版已載入，但掛鉤有警告。語音引擎：%s。",
         "模組快捷鍵：F1，快速說明。"
         "F2，切換戰鬥音效分類；F3 與 F4，降低或提高音量；F5，試聽音效；Shift 加 F5，切換雷達音效。"
         "F6，朗讀目前畫面或口述影像。"
@@ -505,7 +505,10 @@ const LocalePack g_locale_zh_tw = {
         "準備完成",
         "線上對戰結果。獲得積分：%d。%s%s",
         " 段位晉升！",
-        " 等級提升！"
+        " 等級提升！",
+        "%d連擊，傷害%d",
+        "%d連擊",
+        "尚無紀錄。"
     },
 
     // --- 2. Command Formatter — Descriptive (53 rules) ---

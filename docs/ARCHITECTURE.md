@@ -67,7 +67,7 @@ During active gameplay rounds, screen-reader speech is intentionally silenced an
 
 ## 6. 9-Language Localization Architecture (`i18n.h`, `i18n.cpp`, `src/locales/`)
 
-- **Schema (`src/locales/loc_types.h`):** Defines `LocalePack` containing fixed-size `const char*` tables totaling **961 strings per language** (`str`, `stageNames[23]`, `charDesc[38]`, `stageDesc[23]`, `iconNames[183]`, `movieCues[21]`, etc.), all UTF-8 encoded.
+- **Schema (`src/locales/loc_types.h`):** Defines `LocalePack` containing fixed-size `const char*` tables totaling **964 strings per language** (`str`, `stageNames[23]`, `charDesc[38]`, `stageDesc[23]`, `iconNames[183]`, `movieCues[21]`, etc.), all UTF-8 encoded.
 - **Compile-time & CI verification:**
   - `static_assert` checks guarantee every table matches its exact enum count at compile time.
   - `scripts/validate_locales.ps1` verifies valid UTF-8, zero empty strings, exact entry counts, and 100% `printf` format-specifier parity (`%s`, `%d`, `%u`, `%.1f`, `%%`, etc.) between every locale and the canonical reference pack (`loc_es.cpp`).

@@ -518,6 +518,12 @@ static void __fastcall Hook_GfxNode_InvokeEvent(void* thisNode, void* edxDummy,
     if (eventName && KofIsReadablePtr(eventName, 1)) {
         if (IsHighFrequencySpamEvent(eventName)) {
             LogThrottleRecord("GFX", eventName);
+            if ((strcmp(eventName, "eventTrainingScoreBoardSetScore") == 0 ||
+                 strcmp(eventName, "ChangePlayer1ComboAnimation") == 0 ||
+                 strcmp(eventName, "Player1ComboFinish") == 0) &&
+                GfxNodeHasEvent(thisNode, eventName)) {
+                UiReaderOnHighFreqGfxEvent(eventName, pArgs, numArgs);
+            }
         } else if (GfxNodeHasEvent(thisNode, eventName)) {
             double t0 = LogGetElapsedMs();
             const char* nodeName = SafeReadGfxNodeName(thisNode);
@@ -713,6 +719,41 @@ static void __fastcall Hook_SetExternalInterfaceRetVal(void* pMovie, void* /*edx
     }
     SetExtRetValFn orig = (SetExtRetValFn)g_hookSetExtRetVal.trampoline;
     if (orig) orig(pMovie, pVal);
+}
+
+bool KofReadPlayerTeamCharacters(int pid, int outCharIds[3], int* outCount) {
+    if (!outCharIds || !outCount) return false;
+    outCharIds[0] = outCharIds[1] = outCharIds[2] = -1;
+    *outCount = 0;
+    if (!g_exeBase || (pid != 0 && pid != 1)) return false;
+
+    // Verified from GetPlayerSelectCharacter (@0x4EB19E..0x4EB206):
+    //   init flag  : g_exeBase + 0x00432074 (bit 0 != 0)
+    //   team base  : g_exeBase + 0x00431E1C + (pid & 1) * 0x104
+    //   member cnt : *(uint32_t*)(teamBase + 0x54)
+    //   charId[s]  : *(int16_t*)(teamBase + s * 0x1C)
+    uintptr_t initAddr = g_exeBase + 0x00432074u;
+    if (!KofIsReadablePtr((const void*)initAddr, 1)) return false;
+    if ((*(const uint8_t*)initAddr & 1u) == 0) return false;
+
+    uintptr_t teamBase = g_exeBase + 0x00431E1Cu + (uintptr_t)(pid & 1) * 0x104u;
+    if (!KofIsReadablePtr((const void*)teamBase, 0x58u)) return false;
+
+    uint32_t cnt = *(const uint32_t*)(teamBase + 0x54u);
+    if (cnt == 0 || cnt > 3u) return false;
+
+    int valid = 0;
+    for (uint32_t s = 0; s < cnt; ++s) {
+        int16_t cid = *(const int16_t*)(teamBase + s * 0x1Cu);
+        if (cid >= 0 && cid <= 0x25) {
+            outCharIds[s] = (int)cid;
+            valid++;
+        } else {
+            outCharIds[s] = -1;
+        }
+    }
+    *outCount = (int)cnt;
+    return valid > 0;
 }
 
 // ============================================================================

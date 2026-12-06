@@ -53,11 +53,33 @@ static const char* GfxStr(const GFxValue* pArgs, uint32_t numArgs, uint32_t idx,
     return scratch;
 }
 
-static int RetInt(const GFxValue* pRet, int defVal = 0) {
-    if (!pRet) return defVal;
-    uint32_t t = pRet->type & 0x1F;
-    if (t == 3) return (int)(pRet->nValue >= 0 ? (pRet->nValue + 0.5) : (pRet->nValue - 0.5));
-    if (t == 2) return pRet->bValue ? 1 : 0;
+static int ParseIntSimple(const char* s, int defVal) {
+    if (!s) return defVal;
+    while (*s == ' ' || *s == '\t') ++s;
+    bool neg = false;
+    if (*s == '-') { neg = true; ++s; }
+    else if (*s == '+') { ++s; }
+    if (*s < '0' || *s > '9') return defVal;
+    int val = 0;
+    while (*s >= '0' && *s <= '9') {
+        val = val * 10 + (*s - '0');
+        ++s;
+    }
+    return neg ? -val : val;
+}
+
+static int RetInt(const GFxValue* pRet, int defVal = 0, const char* retStrUtf8 = nullptr) {
+    if (pRet) {
+        uint32_t t = pRet->type & 0x1F;
+        if (t == 3) return (int)(pRet->nValue >= 0 ? (pRet->nValue + 0.5) : (pRet->nValue - 0.5));
+        if (t == 2) return pRet->bValue ? 1 : 0;
+        if (t == 4 && pRet->pString && KofIsReadablePtr(pRet->pString, 1)) {
+            return ParseIntSimple(pRet->pString, defVal);
+        }
+    }
+    if (retStrUtf8 && retStrUtf8[0]) {
+        return ParseIntSimple(retStrUtf8, defVal);
+    }
     return defVal;
 }
 
@@ -723,58 +745,143 @@ static void FlushCharRecordSummary() {
 // 6. Offline Rankings, Replays, Survival Result, Display Option
 // ============================================================================
 static char g_rankScoreNames[10][64];
+static int  g_rankScoreTeam[10][3];
 static int  g_rankScoreVals[10];
 static int  g_rankBattleWins[10];
 static char g_rankBattleNames[10][64];
 static int  g_rankTaScores[10];
+static int  g_pendingRankMode = 0; // 0=none, 1=score, 2=battle, 3=timeattack
+
+static void ResetOfflineRankingCache(int mode) {
+    g_pendingRankMode = mode;
+    if (mode == 1) {
+        memset(g_rankScoreNames, 0, sizeof(g_rankScoreNames));
+        memset(g_rankScoreVals, 0, sizeof(g_rankScoreVals));
+        for (int r = 0; r < 10; ++r) {
+            g_rankScoreTeam[r][0] = g_rankScoreTeam[r][1] = g_rankScoreTeam[r][2] = -1;
+        }
+    } else if (mode == 2) {
+        memset(g_rankBattleNames, 0, sizeof(g_rankBattleNames));
+        memset(g_rankBattleWins, 0, sizeof(g_rankBattleWins));
+    } else if (mode == 3) {
+        memset(g_rankTaScores, 0, sizeof(g_rankTaScores));
+    }
+}
+
+static void FormatScoreRankLabel(int rank, char* out, size_t outSize) {
+    out[0] = '\0';
+    if (g_rankScoreNames[rank][0]) {
+        strncpy(out, g_rankScoreNames[rank], outSize - 1);
+        out[outSize - 1] = '\0';
+        return;
+    }
+    int pos = 0;
+    for (int s = 0; s < 3; ++s) {
+        int cid = g_rankScoreTeam[rank][s];
+        if (cid >= 0 && cid < 38) {
+            pos += _snprintf(out + pos, outSize - pos - 1, "%s%s", (pos > 0 ? ", " : ""), CharNameById(cid));
+        }
+    }
+    if (pos == 0) {
+        strncpy(out, T(STR_PLAYER_GENERIC), outSize - 1);
+    }
+    out[outSize - 1] = '\0';
+}
+
+static void SpeakOfflineRankingSummary(int mode) {
+    char speakBuf[512];
+    char fullBuf[1024];
+    int sPos = 0, fPos = 0;
+
+    int shown = 0;
+    if (mode == 1) {
+        sPos = _snprintf(speakBuf, sizeof(speakBuf) - 1, "%s", T(STR_P7_RANK_SCORE_HDR));
+        fPos = _snprintf(fullBuf, sizeof(fullBuf) - 1, "%s", T(STR_P7_RANK_SCORE_HDR));
+        for (int i = 0; i < 10; ++i) {
+            if (g_rankScoreVals[i] > 0) {
+                shown++;
+                char label[96];
+                FormatScoreRankLabel(i, label, sizeof(label));
+                if (i < 3 && sPos < (int)sizeof(speakBuf) - 16) {
+                    sPos += _snprintf(speakBuf + sPos, sizeof(speakBuf) - sPos - 1, T(STR_P7_RANK_SCORE_ROW_FMT),
+                                      i + 1, label, g_rankScoreVals[i]);
+                }
+                if (fPos < (int)sizeof(fullBuf) - 16) {
+                    fPos += _snprintf(fullBuf + fPos, sizeof(fullBuf) - fPos - 1, T(STR_P7_RANK_SCORE_ROW_FMT),
+                                      i + 1, label, g_rankScoreVals[i]);
+                }
+            }
+        }
+    } else if (mode == 2) {
+        sPos = _snprintf(speakBuf, sizeof(speakBuf) - 1, "%s", T(STR_P7_RANK_SURV_HDR));
+        fPos = _snprintf(fullBuf, sizeof(fullBuf) - 1, "%s", T(STR_P7_RANK_SURV_HDR));
+        for (int i = 0; i < 10; ++i) {
+            if (g_rankBattleWins[i] > 0) {
+                shown++;
+                const char* nm = g_rankBattleNames[i][0] ? g_rankBattleNames[i] : T(STR_PLAYER_GENERIC);
+                if (i < 3 && sPos < (int)sizeof(speakBuf) - 16) {
+                    sPos += _snprintf(speakBuf + sPos, sizeof(speakBuf) - sPos - 1, T(STR_P7_RANK_SURV_ROW_FMT),
+                                      i + 1, nm, g_rankBattleWins[i]);
+                }
+                if (fPos < (int)sizeof(fullBuf) - 16) {
+                    fPos += _snprintf(fullBuf + fPos, sizeof(fullBuf) - fPos - 1, T(STR_P7_RANK_SURV_ROW_FMT),
+                                      i + 1, nm, g_rankBattleWins[i]);
+                }
+            }
+        }
+    } else if (mode == 3) {
+        sPos = _snprintf(speakBuf, sizeof(speakBuf) - 1, "%s", T(STR_P7_RANK_TA_HDR));
+        fPos = _snprintf(fullBuf, sizeof(fullBuf) - 1, "%s", T(STR_P7_RANK_TA_HDR));
+        for (int i = 0; i < 10; ++i) {
+            if (g_rankTaScores[i] > 0) {
+                shown++;
+                char tbuf[64];
+                FormatTimeTenths(g_rankTaScores[i], tbuf, sizeof(tbuf));
+                if (i < 3 && sPos < (int)sizeof(speakBuf) - 16) {
+                    sPos += _snprintf(speakBuf + sPos, sizeof(speakBuf) - sPos - 1, "%d: %s. ", i + 1, tbuf);
+                }
+                if (fPos < (int)sizeof(fullBuf) - 16) {
+                    fPos += _snprintf(fullBuf + fPos, sizeof(fullBuf) - fPos - 1, "%d: %s. ", i + 1, tbuf);
+                }
+            }
+        }
+    } else {
+        return;
+    }
+
+    if (shown == 0) {
+        if (sPos < (int)sizeof(speakBuf) - 16) sPos += _snprintf(speakBuf + sPos, sizeof(speakBuf) - sPos - 1, "%s", T(STR_P7_RANK_EMPTY));
+        if (fPos < (int)sizeof(fullBuf) - 16)  fPos += _snprintf(fullBuf + fPos, sizeof(fullBuf) - fPos - 1, "%s", T(STR_P7_RANK_EMPTY));
+    }
+
+    speakBuf[sizeof(speakBuf) - 1] = '\0';
+    fullBuf[sizeof(fullBuf) - 1] = '\0';
+    SetPhase7Summary(fullBuf);
+    SpeechSpeakUtf8(speakBuf, true);
+}
 
 static bool HandleOfflineRanking(const char* eventName, const GFxValue* pArgs, uint32_t numArgs) {
     if (strcmp(eventName, "eventStartRankingScene") == 0) {
         LogSetScene("ranking");
+        g_pendingRankMode = 0;
         SpeechSpeakUtf8(T(STR_P7_RANK_HDR), true);
         return true;
     }
     if (strcmp(eventName, "eventApprarScoreRanking") == 0) {
-        char buf[512];
-        int pos = _snprintf(buf, sizeof(buf) - 1, "%s", T(STR_P7_RANK_SCORE_HDR));
-        for (int i = 0; i < 3; ++i) {
-            if (g_rankScoreVals[i] > 0) {
-                pos += _snprintf(buf + pos, sizeof(buf) - pos - 1, T(STR_P7_RANK_SCORE_ROW_FMT),
-                                 i + 1, g_rankScoreNames[i][0] ? g_rankScoreNames[i] : T(STR_PLAYER_GENERIC), g_rankScoreVals[i]);
-            }
-        }
-        buf[sizeof(buf) - 1] = '\0';
-        SetPhase7Summary(buf);
-        SpeechSpeakUtf8(buf, true);
+        // KOF XIII queries exScoreRankingTeamMember(0..9, 0..2) & exScoreRankingScore(0..9)
+        // immediately AFTER this event; defer readout until row 9 arrives.
+        ResetOfflineRankingCache(1);
+        SetPhase7Summary(T(STR_P7_RANK_SCORE_HDR));
         return true;
     }
     if (strcmp(eventName, "eventApprarBattleRanking") == 0) {
-        char buf[512];
-        int pos = _snprintf(buf, sizeof(buf) - 1, "%s", T(STR_P7_RANK_SURV_HDR));
-        for (int i = 0; i < 3; ++i) {
-            if (g_rankBattleWins[i] > 0) {
-                pos += _snprintf(buf + pos, sizeof(buf) - pos - 1, T(STR_P7_RANK_SURV_ROW_FMT),
-                                 i + 1, g_rankBattleNames[i][0] ? g_rankBattleNames[i] : T(STR_PLAYER_GENERIC), g_rankBattleWins[i]);
-            }
-        }
-        buf[sizeof(buf) - 1] = '\0';
-        SetPhase7Summary(buf);
-        SpeechSpeakUtf8(buf, true);
+        ResetOfflineRankingCache(2);
+        SetPhase7Summary(T(STR_P7_RANK_SURV_HDR));
         return true;
     }
     if (strcmp(eventName, "eventApprarTimeAttackRanking") == 0) {
-        char buf[384];
-        int pos = _snprintf(buf, sizeof(buf) - 1, "%s", T(STR_P7_RANK_TA_HDR));
-        for (int i = 0; i < 3; ++i) {
-            if (g_rankTaScores[i] > 0) {
-                char tbuf[64];
-                FormatTimeTenths(g_rankTaScores[i], tbuf, sizeof(tbuf));
-                pos += _snprintf(buf + pos, sizeof(buf) - pos - 1, "%d: %s. ", i + 1, tbuf);
-            }
-        }
-        buf[sizeof(buf) - 1] = '\0';
-        SetPhase7Summary(buf);
-        SpeechSpeakUtf8(buf, true);
+        ResetOfflineRankingCache(3);
+        SetPhase7Summary(T(STR_P7_RANK_TA_HDR));
         return true;
     }
     if (strcmp(eventName, "eventRankingEmphasis") == 0) {
@@ -1610,6 +1717,14 @@ void Phase7OnExternalInterfaceResult(const char* methodName,
     if (strcmp(methodName, "exOnlineCharNeoMaxFinishCount") == 0)     { g_crec.neoMaxFinish  = RetInt(pRetVal, 0); return; }
 
     // --- Offline Rankings ---
+    if (strcmp(methodName, "exScoreRankingTeamMember") == 0) {
+        int i = GfxInt(pArgs, argCount, 0, -1);
+        int slot = GfxInt(pArgs, argCount, 1, -1);
+        if (i >= 0 && i < 10 && slot >= 0 && slot < 3) {
+            g_rankScoreTeam[i][slot] = RetInt(pRetVal, -1);
+        }
+        return;
+    }
     if (strcmp(methodName, "exScoreRankingUserName") == 0 && retStrUtf8) {
         int i = GfxInt(pArgs, argCount, 0, -1);
         if (i >= 0 && i < 10) { strncpy(g_rankScoreNames[i], retStrUtf8, 63); g_rankScoreNames[i][63] = '\0'; }
@@ -1617,7 +1732,13 @@ void Phase7OnExternalInterfaceResult(const char* methodName,
     }
     if (strcmp(methodName, "exScoreRankingScore") == 0) {
         int i = GfxInt(pArgs, argCount, 0, -1);
-        if (i >= 0 && i < 10) g_rankScoreVals[i] = RetInt(pRetVal, 0);
+        if (i >= 0 && i < 10) {
+            g_rankScoreVals[i] = RetInt(pRetVal, 0, retStrUtf8);
+            if (i == 9 && g_pendingRankMode == 1) {
+                g_pendingRankMode = 0;
+                SpeakOfflineRankingSummary(1);
+            }
+        }
         return;
     }
     if (strcmp(methodName, "exBattleRankingUserName") == 0 && retStrUtf8) {
@@ -1627,12 +1748,24 @@ void Phase7OnExternalInterfaceResult(const char* methodName,
     }
     if (strcmp(methodName, "exBattleRankingWinCount") == 0) {
         int i = GfxInt(pArgs, argCount, 0, -1);
-        if (i >= 0 && i < 10) g_rankBattleWins[i] = RetInt(pRetVal, 0);
+        if (i >= 0 && i < 10) {
+            g_rankBattleWins[i] = RetInt(pRetVal, 0, retStrUtf8);
+            if (i == 9 && g_pendingRankMode == 2) {
+                g_pendingRankMode = 0;
+                SpeakOfflineRankingSummary(2);
+            }
+        }
         return;
     }
     if (strcmp(methodName, "exTimeAttackRankingScore") == 0) {
         int i = GfxInt(pArgs, argCount, 0, -1);
-        if (i >= 0 && i < 10) g_rankTaScores[i] = RetInt(pRetVal, 0);
+        if (i >= 0 && i < 10) {
+            g_rankTaScores[i] = RetInt(pRetVal, 0, retStrUtf8);
+            if (i == 9 && g_pendingRankMode == 3) {
+                g_pendingRankMode = 0;
+                SpeakOfflineRankingSummary(3);
+            }
+        }
         return;
     }
 

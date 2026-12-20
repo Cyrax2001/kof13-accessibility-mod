@@ -211,6 +211,7 @@ $sources = @(
     "phase7_screens.cpp",
     "command_formatter.cpp",
     "ui_reader.cpp",
+    "kof_edition.cpp",
     "kof_hooks.cpp",
     "proxy_dinput8.cpp"
 )

@@ -519,6 +519,29 @@ enum StrId : int {
     STR_COMBO_HITS_FMT,           // "%d"
     STR_P7_RANK_EMPTY,
 
+    // v1.1.0 additions: Stage wall audio cue, battle banner toggle, practice hide & cancels
+    STR_CAT_WALLS,
+    STR_HK_BANNERS_ON,
+    STR_HK_BANNERS_OFF,
+    STR_PRACTICE_MENU_HIDDEN,
+    STR_ROUND_NUM_FMT,            // "%d"
+    STR_ROUND_FINAL,
+    STR_ROUND_EXTRA,
+    STR_TIME_ATTACK_TIME_FMT,     // "%s"
+    STR_NEW_RECORD,
+    STR_CANCEL_DRIVE,
+    STR_CANCEL_HD,
+    STR_CANCEL_SUPER,
+    STR_CANCEL_MAX,
+    STR_P2_MISSION_CLEARED,
+    STR_GAL_LOCKED,
+    STR_GAL_MUSIC_CAT_LOCKED,
+    STR_GAL_VOICE_CAT_LOCKED,
+
+    // v1.2.0 additions: Global Match dual-edition, Challenger intrusion & Unlock rewards
+    STR_NEW_CHALLENGER_NAMED_FMT, // "%s" = challenger fighter name
+    STR_REWARD_UNLOCKED_FMT,      // "%s" = reward message text
+
     STR_COUNT
 };
 

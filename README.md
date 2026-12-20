@@ -2,7 +2,7 @@
 
 [Leer en español](docs/README_ES.md) · [Full English User Guide](docs/README_EN.md)
 
-Full accessibility mod for **The King of Fighters XIII (Steam Edition)** designed for blind and low-vision players. Ships as a single, zero-dependency, self-contained DirectInput proxy DLL (`dinput8.dll`) — no external runtime, no game file patching, and 100% reversible uninstallation.
+Full accessibility mod for **The King of Fighters XIII (Steam Edition)** and **THE KING OF FIGHTERS XIII GLOBAL MATCH** designed for blind and low-vision players. Ships as a single, universal, zero-dependency DirectInput proxy DLL (`dinput8.dll`) that automatically detects your edition at runtime — no external runtime, no game file patching, and 100% reversible uninstallation.
 
 ## Design Principles
 
@@ -16,11 +16,11 @@ Full accessibility mod for **The King of Fighters XIII (Steam Edition)** designe
 
 ### 1. Complete Screen-Reader Integration (NVDA, JAWS, Tolk & Windows SAPI5)
 Every menu and mode in KOF XIII is spoken cleanly with smart deduplication and zero clutter:
-- **Core Menus & Options:** Title screen, Main Menu, Arcade, Versus, Story, Mission, Practice, Tutorial, Online, Gallery, Player Data, Customize, Replays, System/Sound/Game/Display Options, and Button Config.
+- **Core Menus, Challengers & Rewards:** Title screen, Main Menu (including unlock reward popups with `F6` repeat), Arcade (with *Here Comes a New Challenger* announcements), Versus, Story, Mission, Practice, Tutorial, Online, Gallery, Player Data, Customize, Replays, System/Sound/Game/Display Options (including Global Match 4K display and Input Delay settings), and Button Config.
 - **Full Match Setup:** Controller Select, Character Select (all 38 fighters including DLC/EX), Color Select, natural-language Handicap Select, Team Order Select, and Stage Select (all 23 stages with verified artwork names + announces the resolved stage when picking *Random*).
-- **Practice, Trials & Command List:** Move lists in **descriptive** or **numpad** notation (`F7`), icon legend, 2-page Practice menu, Trial combo steps, live in-battle Mission prompts, and spoken 2+ hit combo readout in Practice (hits + total damage when Attack Data is visible) and Trial Mode (hits only).
+- **Practice, Trials & Command List:** Move lists in **descriptive** or **numpad** notation (`F7`), icon legend, 2-page Practice menu (including `Backspace` hide-menu announcement), Trial combo steps, direct live in-battle Mission prompts, spoken Cancel callouts (*Drive / Hyper Drive / Super / MAX Cancel*) in Practice & Trials, and spoken 2+ hit combo readout in Practice (hits + total damage when Attack Data is visible) and Trial Mode (hits only).
 - **Story Mode & Gallery:** Visual-novel dialogue with speaker names, subtitles for all 21 WMV movies, Gallery artwork & Sound/BGM player, and detailed Battle Results.
-- **Customize, Records & Online:** Color Editor with real-time RGB color naming in the active language, all **183 visually verified Profile Icons**, Profile Messages, Player & Character Records, Offline Rankings, Replays, and every Online screen (Online Menu, Create Room, Search/Custom Settings, Room List, Room Lobby, Matching, Leaderboards, and Online Results).
+- **Customize, Records & Online:** Color Editor with real-time RGB color naming in the active language, all **183 visually verified Profile Icons**, Profile Messages, Player & Character Records, Offline Rankings, Replays, and every Online screen (Online Menu, Create Room, Search/Custom Settings, Room List, Room Lobby, Matching, Match Request Challenger notifications, Leaderboards, and Online Results) with clean P1/P2 rollback-safe support.
 
 ### 2. Low-Latency Stereo Spatial Combat Audio (Zero Speech During Fights)
 Screen-reader speech stays completely silent during live combat so players can react at full fighting-game speed via a lock-free `winmm.dll` stereo PCM synthesizer:
@@ -29,6 +29,7 @@ Screen-reader speech stays completely silent during live combat so players can r
   - **Single local player on P2** *(Versus P2 / Online Guest)*: Radar automatically switches to track P1; projectiles invert relative to P2.
   - **Local 2P or Spectator / Replay:** Opponent radar tick automatically mutes, and projectiles pan symmetrically around the midpoint between both fighters.
 - **Opponent Radar Tick:** Stereo-panned pulse whose rate accelerates with proximity and whose pitch distinguishes **crouching**, **standing**, and **airborne** stances. Cycle 3 waveforms (*Bright*, *Crystal*, *Soft wood*) with `Shift+F5`.
+- **Stage Walls (Corner Proximity):** Lush, living Gmaj9 harmonic pad that starts hard-panned on the approaching wall's ear, blossoms and glides smoothly inward toward center as you near the corner, and finishes with a delicate harp shimmer upon corner contact; adjustable via `F2`–`F5`.
 - **Projectiles (P1 & P2):** Continuous stereo-panned tone pitched higher for incoming threats.
 - **Guard, Hits & HUD Gauges:** Guard stance on/off feedback, crisp block hits, Guard Crush alert, distinct ground/air/throw/stun/counter hit signatures, plus stereo-panned health thresholds (50% / 25% / critical), Power stocks (rising 1–5 and descending glissando 4–0), and Hyper Drive (rising 50% / 100% and descending glissando 75% / 50% / 25% / 0%) queued sequentially per player with Power Gauge priority.
 
@@ -38,7 +39,7 @@ Screen-reader speech stays completely silent during live combat so players can r
 - **21 Pre-rendered WMV movies** (Openings, Story cutscenes, and all Arcade Endings) timed cleanly alongside subtitles with spoiler-free continuity.
 
 ### 4. Native 9-Language Localization
-All **964 localized strings** (8,676 strings total across 9 languages) — UI labels, command notation, RGB color names, 183 profile icons, and full Audio Description — are compiled directly into `dinput8.dll` and automatically follow KOF XIII's live in-game language setting.
+All **983 localized strings** (8,847 strings total across 9 languages) — UI labels, command notation, RGB color names, 183 profile icons, and full Audio Description — are compiled directly into `dinput8.dll` and automatically follow KOF XIII's live in-game language setting.
 
 ---
 
@@ -62,24 +63,29 @@ Set `Language=auto` (default) in `kof13_a11y.ini` to follow the game's language 
 
 ## Compatibility
 
-- **Target game:** *The King of Fighters XIII* — Steam Edition (Win32 x86, `kofxiii.exe`).
-- **OS:** Windows 10 / 11 (x64 or x86; mod itself builds as Win32 x86 to match `kofxiii.exe`).
+- **Target games (Universal Dual-Edition DLL):**
+  - *The King of Fighters XIII* — Steam Edition (Win32 x86, `kofxiii.exe`).
+  - *THE KING OF FIGHTERS XIII GLOBAL MATCH* — Steam (Win32 x86, `game.exe`).
+- **OS:** Windows 10 / 11 (x64 or x86; mod itself builds as Win32 x86 to match both executables).
 - **Screen readers:** NVDA, JAWS, or any reader supported by 32-bit `Tolk.dll`, with automatic fallback to Windows SAPI5.
 
 ---
 
 ## Installation
 
-1. Download the latest `KOF13_Accessibility_Mod_v1.1.0.zip` from the [GitHub Releases page](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest) (or build from source below).
-2. Open your *The King of Fighters XIII* Steam installation folder (usually `C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII`).
-3. Extract all DLL files from the ZIP (**`dinput8.dll`**, **`Tolk.dll`**, **`nvdaControllerClient32.dll`**, **`SAAPI32.dll`**, and **`dolapi32.dll`**) into that folder, right next to `kofxiii.exe`.
+1. Download the latest `KOF13_Accessibility_Mod_v1.2.0.zip` from the [GitHub Releases page](https://github.com/Cyrax2001/kof13-accessibility-mod/releases/latest) (or build from source below).
+2. Open your game's Steam installation folder:
+   - **Steam Edition:** `C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII` (next to `kofxiii.exe`)
+   - **Global Match:** `C:\Program Files (x86)\Steam\steamapps\common\THE KING OF FIGHTERS XIII GLOBAL MATCH` (next to `game.exe`)
+3. Extract all DLL files from the ZIP (**`dinput8.dll`**, **`Tolk.dll`**, **`nvdaControllerClient32.dll`**, **`SAAPI32.dll`**, and **`dolapi32.dll`**) into that folder.
    - Direct support for **NVDA, JAWS, System Access, Dolphin SuperNova, Window-Eyes, ZoomText**, and automatic **Windows SAPI5** fallback works out of the box with no extra downloads.
 4. Launch the game normally. You will hear the startup confirmation banner, and `kof13_a11y.ini` will be created automatically on first launch.
 
 You can also use the helper scripts after building:
 ```powershell
-.\scripts\install.ps1
-.\scripts\uninstall.ps1
+.\scripts\install.ps1                # Installs to KOF XIII Steam Edition
+.\scripts\install.ps1 -GlobalMatch   # Installs to KOF XIII Global Match
+.\scripts\uninstall.ps1              # Or .\scripts\uninstall.ps1 -GlobalMatch
 ```
 
 ### Uninstallation
@@ -92,11 +98,12 @@ Delete `dinput8.dll`, `Tolk.dll`, `nvdaControllerClient32.dll`, `SAAPI32.dll`, a
 | Hotkey | Action |
 | :--- | :--- |
 | **`F1`** | Speak quick hotkey help summary |
-| **`F2`** | Cycle combat audio category *(Opponent radar, Health, Power gauge, Hyper Drive, Projectiles, Guard, Hits)* |
+| **`F2`** | Cycle combat audio category *(Opponent radar, Health, Power gauge, Hyper Drive, Projectiles, Guard, Hits, Stage walls)* |
 | **`F3` / `F4`** | Decrease / increase selected combat audio category volume by 10% (`0%` muted – `200%`) |
 | **`F5`** | Play a live stereo preview of the selected combat audio category |
 | **`Shift + F5`** | Cycle opponent radar tick waveform *(Bright, Crystal, Soft wood)* |
 | **`F6`** | Read current context *(Command List page, Trial combo, active Mission, Victory breakdown, or repeat Character/Stage + Audio Description)* |
+| **`Shift + F6`** | Toggle on-screen battle announcements *(Round, Stage, K.O., Perfect, Victory/Defeat, Game Over)* |
 | **`F7`** | Toggle descriptive vs. numpad command notation (`quarter circle forward + Light Punch` vs. `2 3 6 + A`) |
 | **`F8`** | Toggle long menu descriptions on/off |
 | **`Shift + F8`** | Toggle Audio Description on/off *(Character Select, Stage Select, and WMV movies)* |
@@ -149,7 +156,8 @@ kof13-accessibility-mod/
 │   └── uninstall.ps1            # Cleanly removes dinput8.dll from KOF XIII folder
 └── src/
     ├── proxy_dinput8.cpp        # dinput8.dll proxy entry point & hotkeys
-    ├── kof_hooks.cpp/.h         # 11 ASLR-safe inline hooks into kofxiii.exe
+    ├── kof_edition.cpp/.h       # Dual-Edition runtime detector & offset tables (SE + GM)
+    ├── kof_hooks.cpp/.h         # 11 ASLR-safe inline hooks (kofxiii.exe & game.exe)
     ├── hook.cpp/.h              # Minimal x86 inline trampoline hook engine
     ├── ui_reader.cpp/.h         # Scaleform UI, menus, Command List, Story, Trials
     ├── phase7_screens.cpp/.h    # Color Editor, Profile Icons, Records, Replays, Online
@@ -166,7 +174,7 @@ kof13-accessibility-mod/
     ├── crt_minimal.cpp          # Minimal zero-external-CRT runtime helpers
     ├── dinput8.def              # Proxy DLL export definitions
     └── locales/
-        ├── loc_types.h          # Compile-time-verified LocalePack schema (964 entries)
+        ├── loc_types.h          # Compile-time-verified LocalePack schema (983 entries)
         └── loc_{ja,en,de,it,es,fr,zh_cn,zh_tw,ko}.cpp
 ```
 

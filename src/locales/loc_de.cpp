@@ -10,11 +10,11 @@ const LocalePack g_locale_de = {
     // --- 1. UI, Menus, Hotkeys, Combat Audio, Options, Phase 7 ---
     {
         // Boot & Hotkeys
-        "KOF 13 Barrierefreiheits-Mod Version 1.1 geladen. Screenreader: %s.",
-        "KOF 13 Barrierefreiheits-Mod Version 1.1 mit Hook-Warnung geladen. Screenreader: %s.",
+        "KOF 13 Barrierefreiheits-Mod Version 1.2 geladen. Screenreader: %s.",
+        "KOF 13 Barrierefreiheits-Mod Version 1.2 mit Hook-Warnung geladen. Screenreader: %s.",
         "Tastenkürzel des Mods: F1, Kurzhilfe. "
         "F2, Kampfaudio-Kategorie wechseln; F3 und F4, Lautstärke verringern oder erhöhen; F5, Hörprobe; Umschalt plus F5, Radarklang wechseln. "
-        "F6, aktuellen Bildschirm oder Audiodeskription vorlesen. "
+        "F6, aktuellen Bildschirm oder Audiodeskription vorlesen; Umschalt plus F6, Kampfansagen. "
         "F7, Befehlsnotation umschalten. "
         "F8, Menübeschreibungen; Umschalt plus F8, Audiodeskription. "
         "F11, letzten Text wiederholen. F12, Sprachausgabe stummschalten.",
@@ -508,7 +508,26 @@ const LocalePack g_locale_de = {
         " Stufe aufgestiegen!",
         "%d Treffer, %d Schaden",
         "%d Treffer",
-        "Noch keine Einträge."
+        "Noch keine Einträge.",
+        "Arenawände",
+        "Kampfansagen aktiviert",
+        "Kampfansagen deaktiviert",
+        "Menü ausgeblendet. Drücke Rücktaste zum Zurückkehren.",
+        "Runde %d",
+        "Finalrunde",
+        "Extrarunde",
+        "Gesamtzeit: %s",
+        "Neuer Rekord!",
+        "Drive Cancel",
+        "Hyper Drive Cancel",
+        "Super Cancel",
+        "MAX Cancel",
+        "Spieler 2: Geschafft!",
+        "Gesperrt",
+        "Musik, 1 von 4: gesperrt",
+        "Charakterstimme, 3 von 4: gesperrt",
+        "Ein neuer Herausforderer erscheint! %s.",
+        "Belohnung freigeschaltet! %s"
     },
 
     // --- 2. Command Formatter — Descriptive (53 rules) ---

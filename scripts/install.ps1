@@ -1,8 +1,17 @@
 ﻿param(
-    [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII"
+    [string]$GameDir = "",
+    [switch]$GlobalMatch
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($GameDir)) {
+    if ($GlobalMatch) {
+        $GameDir = "C:\Program Files (x86)\Steam\steamapps\common\THE KING OF FIGHTERS XIII GLOBAL MATCH"
+    } else {
+        $GameDir = "C:\Program Files (x86)\Steam\steamapps\common\King of Fighters XIII"
+    }
+}
+
 $RepoDir = Split-Path -Parent $PSScriptRoot
 $SrcDll  = Join-Path $RepoDir "build\dinput8.dll"
 $DstDll  = Join-Path $GameDir "dinput8.dll"
@@ -10,8 +19,10 @@ $DstDll  = Join-Path $GameDir "dinput8.dll"
 if (-not (Test-Path $SrcDll)) {
     throw "Built DLL not found at $SrcDll. Run .\build.ps1 first."
 }
-if (-not (Test-Path (Join-Path $GameDir "kofxiii.exe"))) {
-    throw "kofxiii.exe not found in $GameDir. Pass -GameDir '<path to KOF XIII>'."
+$hasSe = Test-Path (Join-Path $GameDir "kofxiii.exe")
+$hasGm = Test-Path (Join-Path $GameDir "game.exe")
+if (-not $hasSe -and -not $hasGm) {
+    throw "Neither kofxiii.exe nor game.exe found in $GameDir. Pass -GameDir '<path to KOF XIII>' or -GlobalMatch."
 }
 
 Copy-Item -Force $SrcDll $DstDll

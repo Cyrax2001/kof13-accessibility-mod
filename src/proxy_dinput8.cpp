@@ -6,6 +6,7 @@
 #include "i18n.h"
 #include "logger.h"
 #include "speech.h"
+#include "kof_edition.h"
 #include "kof_hooks.h"
 #include "ui_reader.h"
 #include "combat_radar.h"
@@ -110,9 +111,12 @@ static DWORD WINAPI ModMainThread(LPVOID) {
     LoadModConfig(iniPath);
     LogInit(logPath);
     LogInfo("==========================================================");
-    LogInfo("KOF XIII Accessibility Mod v1.1.0 (9-Language Edition)");
+    LogInfo("KOF XIII Accessibility Mod v1.2.0 (Dual-Edition: SE + GM)");
     LogInfo("==========================================================");
-    LogEnvironmentInfo((uintptr_t)GetModuleHandleW(nullptr), (uintptr_t)g_selfModule);
+    uintptr_t exeBase = (uintptr_t)GetModuleHandleW(nullptr);
+    LogEnvironmentInfo(exeBase, (uintptr_t)g_selfModule);
+    KofDetectEdition(exeBase);
+    LogInfo("Detected game edition: %s", KofGetEditionName());
     I18nInit(g_config.language);
 
     if (!g_config.enabled) {

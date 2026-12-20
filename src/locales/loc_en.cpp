@@ -10,11 +10,11 @@ const LocalePack g_locale_en = {
     // --- 1. UI, Menus, Hotkeys, Combat Audio, Options, Phase 7 ---
     {
         // Boot & Hotkeys
-        "KOF 13 accessibility mod version 1.1 loaded. Reader: %s.",
-        "KOF 13 accessibility mod version 1.1 loaded with hook warning. Reader: %s.",
+        "KOF 13 accessibility mod version 1.2 loaded. Reader: %s.",
+        "KOF 13 accessibility mod version 1.2 loaded with hook warning. Reader: %s.",
         "Mod hotkeys: F1, quick help. "
         "F2, switch combat audio category; F3 and F4, decrease or increase volume; F5, preview; Shift plus F5, change radar sound. "
-        "F6, read current screen or audio description. "
+        "F6, read current screen or audio description; Shift plus F6, battle announcements. "
         "F7, toggle command notation. "
         "F8, menu descriptions; Shift plus F8, audio descriptions. "
         "F11, repeat last speech. F12, mute speech.",
@@ -508,7 +508,26 @@ const LocalePack g_locale_en = {
         " Level up!",
         "%d hits, %d damage",
         "%d hits",
-        "No records yet."
+        "No records yet.",
+        "Stage walls",
+        "Battle announcements enabled",
+        "Battle announcements disabled",
+        "Menu hidden. Press Backspace to return.",
+        "Round %d",
+        "Final Round",
+        "Extra Round",
+        "Total time: %s",
+        "New Record!",
+        "Drive Cancel",
+        "Hyper Drive Cancel",
+        "Super Cancel",
+        "MAX Cancel",
+        "Player 2: Complete!",
+        "Locked",
+        "Music, 1 of 4: locked",
+        "Character voice, 3 of 4: locked",
+        "Here comes a new challenger! %s.",
+        "Reward unlocked! %s"
     },
 
     // --- 2. Command Formatter — Descriptive (53 rules) ---

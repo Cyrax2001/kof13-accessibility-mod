@@ -1039,12 +1039,21 @@ static bool HandleSurvivalResult(const char* eventName, const GFxValue* pArgs, u
         return true;
     }
     if (strcmp(eventName, "eventBattleResultPutSurvivalScore") == 0) {
-        int wins  = GfxInt(pArgs, numArgs, 0, 0);
-        int score = GfxInt(pArgs, numArgs, 1, 0);
-        char msg[160];
+        int wins = GfxInt(pArgs, numArgs, 0, 0);
+        // Verified in survival_result.gfx: arg[0]=score(wins), arg[1]=isAnimation(bool), arg[2]=isNewRecord(bool)
+        int score = (numArgs >= 2 && (pArgs[1].type & 0x1F) == 3) ? GfxInt(pArgs, numArgs, 1, 0) : 0;
+        bool isNewRecord = GfxBool(pArgs, numArgs, 2, false);
+        char msg[224];
         if (score > 0) _snprintf(msg, sizeof(msg) - 1, T(STR_P7_SURV_WINS_SCORE_FMT), wins, score);
         else           _snprintf(msg, sizeof(msg) - 1, T(STR_P7_SURV_WINS_FMT), wins);
         msg[sizeof(msg) - 1] = '\0';
+        if (isNewRecord) {
+            size_t len = strlen(msg);
+            if (len + 4 < sizeof(msg)) {
+                _snprintf(msg + len, sizeof(msg) - len - 1, " %s", T(STR_NEW_RECORD));
+                msg[sizeof(msg) - 1] = '\0';
+            }
+        }
         SetPhase7Summary(msg);
         SpeechSpeakUtf8(msg, false);
         return true;
@@ -1085,13 +1094,33 @@ static int  g_onMemberCount = 0;
 
 static char  g_onRankName[16][96];
 static int   g_onRankPoints[16];
+static int   g_onRankNum[16];
+static int   g_onRankPendingPos  = -1;
+static bool  g_onRankPendingSpeak = false;
+static DWORD g_onRankPendingTick = 0;
 static char  g_onPrevPlayerName[2][96];
 static int   g_onPrevFightRate     = -1;
 static bool  g_onPrevPendingSpeak  = false;
 static DWORD g_onPrevOpenTick      = 0;
+static DWORD g_onPrevPrepSpokenTick = 0;
 static int   g_onResultGetRankPts[2] = {0, 0};
 static bool  g_onResultRankUp[2]     = {false, false};
 static bool  g_onResultLevelUp[2]    = {false, false};
+static bool  g_onResultPendingSpeak  = false;
+static DWORD g_onResultOpenTick      = 0;
+
+static void FlushOnlineBattleResultSummary() {
+    int localPid = CombatRadarGetOnlineLocalPid();
+    if (localPid < 0 || localPid > 1) localPid = 0;
+    char msg[256];
+    _snprintf(msg, sizeof(msg) - 1, T(STR_P7_ON_RESULT_FMT),
+              g_onResultGetRankPts[localPid],
+              g_onResultRankUp[localPid] ? T(STR_P7_ON_RANK_UP) : "",
+              g_onResultLevelUp[localPid] ? T(STR_P7_ON_LEVEL_UP) : "");
+    msg[sizeof(msg) - 1] = '\0';
+    SetPhase7Summary(msg);
+    SpeechSpeakUtf8(msg, true);
+}
 
 static void FlushOnlinePrevFightSummary() {
     char msg[288];
@@ -1120,28 +1149,63 @@ static void FlushOnlinePrevFightSummary() {
     SpeechSpeakUtf8(msg, true);
 }
 
-static void ResolveCustomSettingValue(int row, int valIdx, char* out, size_t outSize) {
+static int g_onlineScreenMode = 0; // 0=none, 1=createroom, 2=search, 3=custom, 4=matching, 5=createlobby, 6=searchlobby
+
+static void ResolveOnlineSettingValue(int mode, int row, int valIdx, char* out, size_t outSize) {
     if (!out || outSize == 0) return;
     out[0] = '\0';
-    // Exact AS2 array tables verified from online_customsetting.gfx:
-    //   row 0 = @ON_MATTING_START (no value)
-    //   row 1 = @ON_AREA          (CUSTOM_AREA: 0=@ON_AREA_CONDITION, 1=@ON_SEARCH_OTHER_CONDITION)
-    //   row 2 = @ON_SIGNAL_RATE   (CUSTOM_RATE: 0=CONDITION4, 1=CONDITION3, 2=CONDITION2, 3=@ON_SEARCH_OTHER_CONDITION)
-    //   row 3 = @ON_COMPLATE_RATE (CUSTOM_GAMERATE: 0=@ON_COMPLATE_RATE_CONDITION, 1=@ON_SEARCH_OTHER_CONDITION)
+    if (valIdx < 0) return;
+
+    static const char* const kArea[2]   = { "ON_AREA_CONDITION", "ON_SEARCH_OTHER_CONDITION" };
+    static const char* const kRate[4]   = {
+        "ON_SIGNALRATE_CONDITION4", "ON_SIGNALRATE_CONDITION3",
+        "ON_SIGNALRATE_CONDITION2", "ON_SEARCH_OTHER_CONDITION"
+    };
+    static const char* const kComp[2]   = { "ON_COMPLATE_RATE_CONDITION", "ON_SEARCH_OTHER_CONDITION" };
+    static const char* const kFriend[2] = { "UZA_OFF", "UZA_ON" };
+    static const char* const kTime[5]   = { "45", "60", "75", "99", "ON_SEARCH_OTHER_CONDITION" };
+    static const char* const kVoice[3]  = { "ON_VOICECHAT_CONDITION1", "ON_VOICECHAT_CONDITION2", "ON_SEARCH_OTHER_CONDITION" };
+    static const char* const kLevel[3]  = { "ON_PLAYERLEVEL_CONDITION2", "ON_PLAYERLEVEL_CONDITION1", "ON_SEARCH_OTHER_CONDITION" };
+    static const char* const kVs[2]     = { "ON_TEAM_VS_MODE", "ON_SINGLE_VS_MODE" };
+    static const char* const kChara[2]  = { "ON_CHARACTER_MODE_NORMAL", "ON_CHARACTER_MODE_ALL" };
+
     const char* key = nullptr;
-    if (row == 1) {
-        static const char* const kArea[2] = { "ON_AREA_CONDITION", "ON_SEARCH_OTHER_CONDITION" };
-        if (valIdx >= 0 && valIdx < 2) key = kArea[valIdx];
-    } else if (row == 2) {
-        static const char* const kRate[4] = {
-            "ON_SIGNALRATE_CONDITION4", "ON_SIGNALRATE_CONDITION3",
-            "ON_SIGNALRATE_CONDITION2", "ON_SEARCH_OTHER_CONDITION"
-        };
-        if (valIdx >= 0 && valIdx < 4) key = kRate[valIdx];
-    } else if (row == 3) {
-        static const char* const kComp[2] = { "ON_COMPLATE_RATE_CONDITION", "ON_SEARCH_OTHER_CONDITION" };
-        if (valIdx >= 0 && valIdx < 2) key = kComp[valIdx];
+    if (mode == 3) {
+        // online_customsetting: 0=START, 1=AREA, 2=SIGNAL_RATE, 3=COMPLATE_RATE
+        if (row == 1 && valIdx < 2) key = kArea[valIdx];
+        else if (row == 2 && valIdx < 4) key = kRate[valIdx];
+        else if (row == 3 && valIdx < 2) key = kComp[valIdx];
+    } else if (mode == 4) {
+        // online_matchingcondition: 0=START, 1=SIGNAL_RATE, 2=COMPLATE_RATE
+        if (row == 1 && valIdx < 4) key = kRate[valIdx];
+        else if (row == 2 && valIdx < 2) key = kComp[valIdx];
+    } else if (mode == 1 || mode == 5 || mode == 6) {
+        // online_createroom (0..6), online_createlobby / online_searchcondition_lobby (0..9):
+        //   0=START, 1=ROOMNAME, 2=FRIEND_INV, 3=ROUNDTIME, 4=VOICECHAT,
+        //   5=PLAYERLEVEL, 6=SIGNAL_RATE, 7=VS_MODE, 8=CHARACTER_MODE, 9=PEOPLES_CAPACITY
+        if (row == 2 && valIdx < 2) key = kFriend[valIdx];
+        else if (row == 3 && valIdx < 5) {
+            if (valIdx < 4) { strncpy(out, kTime[valIdx], outSize - 1); out[outSize - 1] = '\0'; return; }
+            key = kTime[valIdx];
+        } else if (row == 4 && valIdx < 3) key = kVoice[valIdx];
+        else if (row == 5 && valIdx < 3) key = kLevel[valIdx];
+        else if (row == 6 && valIdx < 4) key = kRate[valIdx];
+        else if (row == 7 && valIdx < 2) key = kVs[valIdx];
+        else if (row == 8 && valIdx < 2) key = kChara[valIdx];
+        else if (row == 9) {
+            if (mode == 6 && valIdx == 0) key = "ON_SEARCH_OTHER_CONDITION";
+            else { _snprintf(out, outSize - 1, "%d", valIdx + 2); out[outSize - 1] = '\0'; return; }
+        }
+    } else if (mode == 2) {
+        // online_searchcondition: 0=START, 1=ROUNDTIME, 2=VOICECHAT, 3=PLAYERLEVEL, 4=SIGNAL_RATE
+        if (row == 1 && valIdx < 5) {
+            if (valIdx < 4) { strncpy(out, kTime[valIdx], outSize - 1); out[outSize - 1] = '\0'; return; }
+            key = kTime[valIdx];
+        } else if (row == 2 && valIdx < 3) key = kVoice[valIdx];
+        else if (row == 3 && valIdx < 3) key = kLevel[valIdx];
+        else if (row == 4 && valIdx < 4) key = kRate[valIdx];
     }
+
     if (key) {
         KofResolveText(key, out, outSize);
     }
@@ -1178,37 +1242,59 @@ static void SpeakOnlineRow(int idx, bool includeScreenTitle) {
     SpeechSpeakUtf8(msg, true);
 }
 
-static void SeedDefaultOnlineRows(const char* screenType) {
-    g_onlineRowCount = 0;
-    if (strcmp(screenType, "createroom") == 0) {
+static int DetectOnlineScreenMode(const char* nodeName) {
+    if (StrContainsNoCase(nodeName, "createlobby"))          return 5;
+    if (StrContainsNoCase(nodeName, "searchcondition_lobby"))return 6;
+    if (StrContainsNoCase(nodeName, "createroom"))           return 1;
+    if (StrContainsNoCase(nodeName, "searchcondition"))      return 2;
+    if (StrContainsNoCase(nodeName, "customsetting"))        return 3;
+    if (StrContainsNoCase(nodeName, "matchingcondition"))    return 4;
+    return 0;
+}
+
+static void SeedDefaultOnlineRows(int mode) {
+    g_onlineScreenMode = mode;
+    if (mode == 1) {
+        // Exact CREATE_KIND order verified from online_createroom.gfx
         static const char* const kKeys[7] = {
-            "ON_ROOMNAME", "ON_ROOM_TYPE", "ON_ROUNDTIME", "ON_VOICECHAT",
-            "ON_PLAYERLEVEL", "ON_SIGNAL_RATE", "ON_CREATEROOM_START"
+            "ON_CREATEROOM_START", "ON_ROOMNAME", "ON_FRIEND_INV", "ON_ROUNDTIME",
+            "ON_VOICECHAT", "ON_PLAYERLEVEL", "ON_SIGNAL_RATE"
         };
-        for (int i = 0; i < 7; ++i) {
-            KofResolveText(kKeys[i], g_onlineRows[i].title, sizeof(g_onlineRows[i].title));
-            g_onlineRows[i].value[0] = '\0';
-        }
+        for (int i = 0; i < 7; ++i) KofResolveText(kKeys[i], g_onlineRows[i].title, sizeof(g_onlineRows[i].title));
         g_onlineRowCount = 7;
-    } else if (strcmp(screenType, "search") == 0) {
+    } else if (mode == 2) {
+        // Exact SEARCH_KIND order verified from online_searchcondition.gfx
         static const char* const kKeys[5] = {
-            "ON_ROUNDTIME", "ON_VOICECHAT", "ON_PLAYERLEVEL", "ON_SIGNAL_RATE", "ON_SEARCH_START"
+            "ON_SEARCH_START", "ON_ROUNDTIME", "ON_VOICECHAT", "ON_PLAYERLEVEL", "ON_SIGNAL_RATE"
         };
-        for (int i = 0; i < 5; ++i) {
-            KofResolveText(kKeys[i], g_onlineRows[i].title, sizeof(g_onlineRows[i].title));
-            g_onlineRows[i].value[0] = '\0';
-        }
+        for (int i = 0; i < 5; ++i) KofResolveText(kKeys[i], g_onlineRows[i].title, sizeof(g_onlineRows[i].title));
         g_onlineRowCount = 5;
-    } else if (strcmp(screenType, "custom") == 0) {
-        // Exact AS2 CUSTOM_KIND order verified from online_customsetting.gfx!
+    } else if (mode == 3) {
+        // Exact CUSTOM_KIND order verified from online_customsetting.gfx
         static const char* const kKeys[4] = {
             "ON_MATTING_START", "ON_AREA", "ON_SIGNAL_RATE", "ON_COMPLATE_RATE"
         };
-        for (int i = 0; i < 4; ++i) {
-            KofResolveText(kKeys[i], g_onlineRows[i].title, sizeof(g_onlineRows[i].title));
-            // Keep any value already populated by SetSearchText before eventMenuOpen!
-        }
+        for (int i = 0; i < 4; ++i) KofResolveText(kKeys[i], g_onlineRows[i].title, sizeof(g_onlineRows[i].title));
         g_onlineRowCount = 4;
+    } else if (mode == 4) {
+        // Exact CUSTOM_KIND order verified from online_matchingcondition.gfx
+        static const char* const kKeys[3] = {
+            "ON_CREATEROOM_START", "ON_SIGNAL_RATE", "ON_COMPLATE_RATE"
+        };
+        for (int i = 0; i < 3; ++i) KofResolveText(kKeys[i], g_onlineRows[i].title, sizeof(g_onlineRows[i].title));
+        g_onlineRowCount = 3;
+    } else if (mode == 5 || mode == 6) {
+        // Exact KIND_ARRAY order verified from online_createlobby.gfx & online_searchcondition_lobby.gfx
+        static const char* const kKeys[10] = {
+            "ON_CREATEROOM_START", "ON_ROOMNAME", "ON_FRIEND_INV", "ON_ROUNDTIME",
+            "ON_VOICECHAT", "ON_PLAYERLEVEL", "ON_SIGNAL_RATE",
+            "ON_VS_MODE", "ON_CHARACTER_MODE", "ON_PEOPLES_CAPACITY"
+        };
+        for (int i = 0; i < 10; ++i) {
+            const char* k = (i == 0 && mode == 6) ? "ON_SEARCH_START" : kKeys[i];
+            KofResolveText(k, g_onlineRows[i].title, sizeof(g_onlineRows[i].title));
+        }
+        g_onlineRowCount = 10;
     }
 }
 
@@ -1276,8 +1362,9 @@ static bool HandleOnlineScreens(const char* nodeName, const char* eventName, con
         return true;
     }
 
-    // 2. Create Room / Search Condition / Custom Setting / Matching Condition
+    // 2. Create Room / Create Lobby / Search Condition / Custom Setting / Matching Condition
     if (StrContainsNoCase(nodeName, "online_createroom") ||
+        StrContainsNoCase(nodeName, "online_createlobby") ||
         StrContainsNoCase(nodeName, "online_searchcondition") ||
         StrContainsNoCase(nodeName, "online_customsetting") ||
         StrContainsNoCase(nodeName, "online_matchingcondition")) {
@@ -1304,46 +1391,54 @@ static bool HandleOnlineScreens(const char* nodeName, const char* eventName, con
             }
             return true;
         }
-        if (strcmp(eventName, "SetSearchText") == 0) {
-            // Live verified on online_customsetting.lua: SetSearchText(row, valIdx, valIdx)
+        if (strcmp(eventName, "SetSearchText") == 0 || strcmp(eventName, "SetCreateText") == 0) {
+            int mode   = DetectOnlineScreenMode(nodeName);
             int idx    = GfxInt(pArgs, numArgs, 0, -1);
             int valIdx = GfxInt(pArgs, numArgs, 1, 0);
-            if (idx >= 0 && idx < 4) {
-                if (g_onlineRowCount == 0) SeedDefaultOnlineRows("custom");
-                ResolveCustomSettingValue(idx, valIdx, g_onlineRows[idx].value, sizeof(g_onlineRows[idx].value));
+            if (idx >= 0 && idx < 12) {
+                if (g_onlineRowCount == 0 || g_onlineScreenMode != mode) SeedDefaultOnlineRows(mode);
+                ResolveOnlineSettingValue(mode, idx, valIdx, g_onlineRows[idx].value, sizeof(g_onlineRows[idx].value));
             }
             return true;
         }
         if (strcmp(eventName, "eventSetRoomName") == 0) {
-            GfxStr(pArgs, numArgs, 0, g_onlineRows[0].value, 128);
+            // Verified in online_createroom.gfx & online_createlobby.gfx: row 1 is ON_ROOMNAME!
+            GfxStr(pArgs, numArgs, 0, g_onlineRows[1].value, 128);
             return true;
         }
         if (strcmp(eventName, "eventMenuOpen") == 0) {
             LogSetScene("online_settings");
-            if (StrContainsNoCase(nodeName, "createroom")) {
+            int mode = DetectOnlineScreenMode(nodeName);
+            if (mode == 1 || mode == 5) {
                 strncpy(g_onlineScreenTitle, T(STR_P7_ON_CREATEROOM), sizeof(g_onlineScreenTitle) - 1);
-                if (g_onlineRowCount == 0) SeedDefaultOnlineRows("createroom");
-            } else if (StrContainsNoCase(nodeName, "searchcondition")) {
+            } else if (mode == 2 || mode == 6) {
                 strncpy(g_onlineScreenTitle, T(STR_P7_ON_SEARCHCOND), sizeof(g_onlineScreenTitle) - 1);
-                if (g_onlineRowCount == 0) SeedDefaultOnlineRows("search");
-            } else if (StrContainsNoCase(nodeName, "customsetting")) {
+            } else if (mode == 3) {
                 strncpy(g_onlineScreenTitle, T(STR_P7_ON_CUSTOMSET), sizeof(g_onlineScreenTitle) - 1);
-                SeedDefaultOnlineRows("custom");
             } else {
                 strncpy(g_onlineScreenTitle, T(STR_P7_ON_MATCHCOND), sizeof(g_onlineScreenTitle) - 1);
             }
             g_onlineScreenTitle[sizeof(g_onlineScreenTitle) - 1] = '\0';
+            if (g_onlineScreenMode != mode) {
+                memset(g_onlineRows, 0, sizeof(g_onlineRows));
+                g_onlineRowCount = 0;
+            }
+            SeedDefaultOnlineRows(mode);
             g_onlineCurRow = GfxInt(pArgs, numArgs, 0, 0);
             SpeakOnlineRow(g_onlineCurRow, true);
             return true;
         }
         if (strcmp(eventName, "eventItemSelect") == 0 || strcmp(eventName, "eventMenuItemSelect") == 0) {
+            int mode = DetectOnlineScreenMode(nodeName);
+            if (g_onlineRowCount == 0 || g_onlineScreenMode != mode) SeedDefaultOnlineRows(mode);
             int idx = GfxInt(pArgs, numArgs, 0, 0);
             g_onlineCurRow = idx;
-            if (idx >= 0 && idx < 12) {
-                if (StrContainsNoCase(nodeName, "customsetting") && numArgs >= 2 && (pArgs[1].type & 0x1F) == 3) {
-                    ResolveCustomSettingValue(idx, GfxInt(pArgs, numArgs, 1, 0), g_onlineRows[idx].value, sizeof(g_onlineRows[idx].value));
-                } else if (numArgs >= 2 && ((pArgs[1].type & 0x1F) == 4 || (pArgs[1].type & 0x1F) == 5)) {
+            if (idx >= 0 && idx < 12 && numArgs >= 2) {
+                uint32_t t1 = pArgs[1].type & 0x1F;
+                if (t1 == 3) {
+                    ResolveOnlineSettingValue(mode, idx, GfxInt(pArgs, numArgs, 1, 0),
+                                              g_onlineRows[idx].value, sizeof(g_onlineRows[idx].value));
+                } else if (t1 == 4 || t1 == 5) {
                     GfxStr(pArgs, numArgs, 1, g_onlineRows[idx].value, 128);
                 }
             }
@@ -1351,27 +1446,35 @@ static bool HandleOnlineScreens(const char* nodeName, const char* eventName, con
             return true;
         }
         if (strcmp(eventName, "eventChangeItemState") == 0) {
+            int mode = DetectOnlineScreenMode(nodeName);
             int idx = GfxInt(pArgs, numArgs, 0, g_onlineCurRow);
             if (idx >= 0 && idx < 12) {
-                char val[128];
-                GfxStr(pArgs, numArgs, 1, val, sizeof(val));
-                if (val[0]) strncpy(g_onlineRows[idx].value, val, 127);
-                else _snprintf(g_onlineRows[idx].value, 127, T(STR_P7_ON_VAL_NUM_FMT), GfxInt(pArgs, numArgs, 1, 0) + 1);
-                g_onlineRows[idx].value[127] = '\0';
+                if (g_onlineRowCount == 0 || g_onlineScreenMode != mode) SeedDefaultOnlineRows(mode);
+                if (numArgs >= 2 && (pArgs[1].type & 0x1F) == 3) {
+                    ResolveOnlineSettingValue(mode, idx, GfxInt(pArgs, numArgs, 1, 0),
+                                              g_onlineRows[idx].value, sizeof(g_onlineRows[idx].value));
+                } else {
+                    char val[128];
+                    GfxStr(pArgs, numArgs, 1, val, sizeof(val));
+                    if (val[0]) strncpy(g_onlineRows[idx].value, val, 127);
+                    else _snprintf(g_onlineRows[idx].value, 127, T(STR_P7_ON_VAL_NUM_FMT), GfxInt(pArgs, numArgs, 1, 0) + 1);
+                    g_onlineRows[idx].value[127] = '\0';
+                }
                 SpeakOnlineRow(idx, false);
             }
             return true;
         }
         if (strcmp(eventName, "eventMenuClose") == 0) {
             g_onlineRowCount = 0;
+            g_onlineScreenMode = 0;
             memset(g_onlineRows, 0, sizeof(g_onlineRows));
             return true;
         }
         return true;
     }
 
-    // 3. Online Room List (online_roomlist.lua)
-    if (StrContainsNoCase(nodeName, "online_roomlist")) {
+    // 3. Online Room List / Global Match Lobby List (online_roomlist / online_lobbylist)
+    if (StrContainsNoCase(nodeName, "online_roomlist") || StrContainsNoCase(nodeName, "online_lobbylist")) {
         if (strcmp(eventName, "eventMenuOpen") == 0) {
             LogSetScene("online_roomlist");
             SpeechSpeakUtf8(T(STR_P7_ON_ROOMLIST), true);
@@ -1393,8 +1496,8 @@ static bool HandleOnlineScreens(const char* nodeName, const char* eventName, con
         return true;
     }
 
-    // 4. Online Room / Lobby (online_room.lua)
-    if (StrContainsNoCase(nodeName, "online_room")) {
+    // 4. Online Room / Global Match Lobby (online_room / online_lobby / online_lobby_standByMatch)
+    if (StrContainsNoCase(nodeName, "online_room") || StrContainsNoCase(nodeName, "online_lobby")) {
         if (strcmp(eventName, "eventMenuOpen") == 0 || strcmp(eventName, "eventInRoomOpenWindow") == 0) {
             LogSetScene("online_room");
             char msg[256];
@@ -1443,7 +1546,16 @@ static bool HandleOnlineScreens(const char* nodeName, const char* eventName, con
     if (StrContainsNoCase(nodeName, "online_ranking")) {
         if (strcmp(eventName, "eventMenuOpen") == 0) {
             LogSetScene("online_ranking");
+            memset(g_onRankName, 0, sizeof(g_onRankName));
+            memset(g_onRankPoints, 0, sizeof(g_onRankPoints));
+            memset(g_onRankNum, 0, sizeof(g_onRankNum));
+            g_onRankPendingSpeak = false;
+            g_onRankPendingPos   = -1;
             SpeechSpeakUtf8(T(STR_P7_ON_LEADERBOARD), true);
+            return true;
+        }
+        if (strcmp(eventName, "eventMenuClose") == 0 || strcmp(eventName, "exitScene") == 0) {
+            g_onRankPendingSpeak = false;
             return true;
         }
         if (strcmp(eventName, "eventPageSelect") == 0) {
@@ -1459,18 +1571,37 @@ static bool HandleOnlineScreens(const char* nodeName, const char* eventName, con
             SpeechSpeakUtf8(msg, true);
             return true;
         }
+        if (strcmp(eventName, "eventSetPageData") == 0) {
+            // Verified AS2 signature: eventSetPageData(page_index, aid, index, rank, clear)
+            int slot = GfxInt(pArgs, numArgs, 2, -1);
+            int rank = GfxInt(pArgs, numArgs, 3, 0);
+            if (slot >= 0 && slot < 16) g_onRankNum[slot] = rank;
+            return true;
+        }
         if (strcmp(eventName, "eventChangeRankItem") == 0) {
-            int idx = GfxInt(pArgs, numArgs, 0, 0);
-            int slot = idx % 16;
-            char msg[192];
-            if (slot >= 0 && slot < 16 && g_onRankName[slot][0]) {
-                _snprintf(msg, sizeof(msg) - 1, T(STR_P7_ON_LB_POS_NAMED_FMT), idx + 1, g_onRankName[slot], g_onRankPoints[slot]);
-            } else {
-                _snprintf(msg, sizeof(msg) - 1, T(STR_P7_ON_LB_POS_FMT), idx + 1);
+            // Verified AS2 signature: eventChangeRankItem(pageindex, aid, pos, kind)
+            int pos = (numArgs >= 3) ? GfxInt(pArgs, numArgs, 2, 0) : GfxInt(pArgs, numArgs, 0, 0);
+            bool isFocused = true;
+            if (numArgs >= 4) {
+                uint32_t t3 = pArgs[3].type & 0x1F;
+                if (t3 == 4 && pArgs[3].pString && KofIsReadablePtr(pArgs[3].pString, 1)) {
+                    const char* k = pArgs[3].pString;
+                    if (_stricmp(k, "OFF") == 0 || _stricmp(k, "NORMAL") == 0 || _stricmp(k, "DEFF") == 0 ||
+                        strstr(k, "\xE3\x83\x95\xE3\x82\xA9\xE3\x83\xBC\xE3\x82\xAB\xE3\x82\xB9\xE3\x81\xAA\xE3\x81\x97") != nullptr) {
+                        isFocused = false;
+                    }
+                } else if (t3 == 2) {
+                    isFocused = pArgs[3].bValue;
+                } else if (t3 == 3) {
+                    isFocused = (GfxInt(pArgs, numArgs, 3, 1) != 0);
+                }
             }
-            msg[sizeof(msg) - 1] = '\0';
-            SetPhase7Summary(msg);
-            SpeechSpeakUtf8(msg, true);
+            if (isFocused && pos >= 0 && pos < 16) {
+                // Defer 35ms so Flash's immediate exOnlineRankingAcountName(pos) & RatingPoint(pos) populate first!
+                g_onRankPendingPos   = pos;
+                g_onRankPendingTick  = GetTickCount();
+                g_onRankPendingSpeak = true;
+            }
             return true;
         }
         if (strcmp(eventName, "eventPlayerDataOpenWindow") == 0) {
@@ -1502,23 +1633,89 @@ static bool HandleOnlineScreens(const char* nodeName, const char* eventName, con
             return true;
         }
         if (strcmp(eventName, "eventSetPreparationOK") == 0 || strcmp(eventName, "eventSetPreparationComplete") == 0) {
-            SpeechSpeakUtf8(T(STR_P7_ON_PREP_DONE), false);
+            DWORD now = GetTickCount();
+            if ((now - g_onPrevPrepSpokenTick) >= 2000) {
+                g_onPrevPrepSpokenTick = now;
+                SpeechSpeakUtf8(T(STR_P7_ON_PREP_DONE), false);
+            }
+            return true;
+        }
+        return true;
+    }
+
+    // 7. Online Lobby / Standby Match Request Notification (Here Comes a New Challenger popup!)
+    if (StrContainsNoCase(nodeName, "online_matchreq_notification") || StrContainsNoCase(nodeName, "matchreq")) {
+        if (strcmp(eventName, "InitMenuItem") == 0 || strcmp(eventName, "MessageText_NotifType") == 0 ||
+            strcmp(eventName, "eventProfileMainAnimation") == 0) {
+            LogSetScene("online_challenger");
+            char body[384] = {0};
+            for (uint32_t i = 0; i < numArgs; ++i) {
+                uint32_t t = pArgs[i].type & 0x1F;
+                if (t == 4 || t == 5) {
+                    GfxStr(pArgs, numArgs, i, body, sizeof(body));
+                    if (body[0]) break;
+                }
+            }
+            char msg[512];
+            if (body[0]) {
+                _snprintf(msg, sizeof(msg) - 1, "%s %s", T(STR_NEW_CHALLENGER), body);
+            } else {
+                _snprintf(msg, sizeof(msg) - 1, "%s", T(STR_NEW_CHALLENGER));
+            }
+            msg[sizeof(msg) - 1] = '\0';
+            SetPhase7Summary(msg);
+            SpeechSpeakUtf8(msg, true);
+            return true;
+        }
+        if (strcmp(eventName, "eventMessageItemMove") == 0 || strcmp(eventName, "eventMessageItemMove_Auto") == 0) {
+            char txt[256] = {0};
+            for (uint32_t i = 0; i < numArgs; ++i) {
+                uint32_t t = pArgs[i].type & 0x1F;
+                if (t == 4 || t == 5) {
+                    GfxStr(pArgs, numArgs, i, txt, sizeof(txt));
+                    if (txt[0]) break;
+                }
+            }
+            if (!txt[0] && numArgs >= 1) {
+                int idx = GfxInt(pArgs, numArgs, 0, 0);
+                KofResolveText(idx == 0 ? "UZA_OK" : "UZA_CANCEL", txt, sizeof(txt));
+            }
+            if (txt[0]) {
+                SpeechSpeakUtf8(txt, true);
+            }
+            return true;
+        }
+        if (strcmp(eventName, "eventDecision") == 0) {
+            int idx = GfxInt(pArgs, numArgs, 0, 0);
+            char btn[96] = {0};
+            KofResolveText(idx == 0 ? "UZA_OK" : "UZA_CANCEL", btn, sizeof(btn));
+            if (btn[0]) SpeechSpeakUtf8(btn, true);
             return true;
         }
         return true;
     }
 
     if (StrContainsNoCase(nodeName, "online_battle_result")) {
-        if (strcmp(eventName, "eventMenuOpen") == 0 || strcmp(eventName, "SetPlayerData_Result") == 0) {
+        if (strcmp(eventName, "eventMenuOpen") == 0) {
             LogSetScene("online_battle_result");
-            char msg[256];
-            _snprintf(msg, sizeof(msg) - 1, T(STR_P7_ON_RESULT_FMT),
-                      g_onResultGetRankPts[0],
-                      g_onResultRankUp[0] ? T(STR_P7_ON_RANK_UP) : "",
-                      g_onResultLevelUp[0] ? T(STR_P7_ON_LEVEL_UP) : "");
-            msg[sizeof(msg) - 1] = '\0';
-            SetPhase7Summary(msg);
-            SpeechSpeakUtf8(msg, true);
+            g_onResultGetRankPts[0] = 0; g_onResultGetRankPts[1] = 0;
+            g_onResultRankUp[0] = false; g_onResultRankUp[1] = false;
+            g_onResultLevelUp[0] = false; g_onResultLevelUp[1] = false;
+            // Defer 140ms so exOnlineRoomMemberGetRankPoint/RankUpCheck/LevelUpCheck arrive first!
+            g_onResultPendingSpeak = true;
+            g_onResultOpenTick     = GetTickCount();
+            return true;
+        }
+        if (strcmp(eventName, "SetPlayerData_Result") == 0) {
+            LogSetScene("online_battle_result");
+            if (!g_onResultPendingSpeak) {
+                g_onResultPendingSpeak = true;
+                g_onResultOpenTick     = GetTickCount();
+            }
+            return true;
+        }
+        if (strcmp(eventName, "eventMenuClose") == 0 || strcmp(eventName, "exitScene") == 0) {
+            g_onResultPendingSpeak = false;
             return true;
         }
         return true;
@@ -1565,6 +1762,7 @@ void Phase7Reset() {
 
     g_replayMaxPage = 1; g_replayCurPage = 0; g_replayItemCount = 0;
     g_onlineMenuCount = 0; g_onlineMenuOpen = false; g_onlineRowCount = 0; g_onlineCurRow = 0;
+    g_onlineScreenMode = 0;
     g_onlineScreenTitle[0] = '\0';
     g_onRoomName[0] = '\0'; g_onRoomHost[0] = '\0';
     memset(g_onMemberName, 0, sizeof(g_onMemberName));
@@ -1575,10 +1773,17 @@ void Phase7Reset() {
     g_onMemberCount = 0;
     memset(g_onRankName, 0, sizeof(g_onRankName));
     memset(g_onRankPoints, 0, sizeof(g_onRankPoints));
+    memset(g_onRankNum, 0, sizeof(g_onRankNum));
+    g_onRankPendingPos = -1;
+    g_onRankPendingSpeak = false;
+    g_onRankPendingTick = 0;
     memset(g_onPrevPlayerName, 0, sizeof(g_onPrevPlayerName));
     g_onPrevFightRate = -1;
     g_onPrevPendingSpeak = false;
     g_onPrevOpenTick = 0;
+    g_onPrevPrepSpokenTick = 0;
+    g_onResultPendingSpeak = false;
+    g_onResultOpenTick = 0;
     g_p7LastSummary[0] = '\0';
     g_p7Active = false;
 }
@@ -1879,10 +2084,34 @@ void Phase7Tick() {
         SpeechSpeakUtf8(msg, true);
     }
 
+    // Settled Online Leaderboard row (35ms after eventChangeRankItem so exOnlineRankingAcountName/RatingPoint populate first)
+    if (g_onRankPendingSpeak && (now - g_onRankPendingTick) >= 35) {
+        g_onRankPendingSpeak = false;
+        int slot = g_onRankPendingPos;
+        if (slot >= 0 && slot < 16) {
+            int displayRank = (g_onRankNum[slot] > 0) ? g_onRankNum[slot] : (slot + 1);
+            char msg[192];
+            if (g_onRankName[slot][0]) {
+                _snprintf(msg, sizeof(msg) - 1, T(STR_P7_ON_LB_POS_NAMED_FMT), displayRank, g_onRankName[slot], g_onRankPoints[slot]);
+            } else {
+                _snprintf(msg, sizeof(msg) - 1, T(STR_P7_ON_LB_POS_FMT), displayRank);
+            }
+            msg[sizeof(msg) - 1] = '\0';
+            SetPhase7Summary(msg);
+            SpeechSpeakUtf8(msg, true);
+        }
+    }
+
     // Settled Online Pre-Fight summary (120ms after eventMenuOpen so exFightRate + exPlayerName("1P"/"2P") arrive)
     if (g_onPrevPendingSpeak && (now - g_onPrevOpenTick) >= 120) {
         g_onPrevPendingSpeak = false;
         FlushOnlinePrevFightSummary();
+    }
+
+    // Settled Online Battle Result summary (140ms after eventMenuOpen so GetRankPoint/RankUpCheck/LevelUpCheck arrive)
+    if (g_onResultPendingSpeak && (now - g_onResultOpenTick) >= 140) {
+        g_onResultPendingSpeak = false;
+        FlushOnlineBattleResultSummary();
     }
 
     // Settled Player Record summary (180ms after eventOpenMenu so all ExternalInterface queries arrive)

@@ -11,8 +11,9 @@ enum AudioWaveType {
     AUDIO_WAVE_ALERT        = 6, // Focused warm mid-low reed pulse (Health tension accents)
     AUDIO_WAVE_BLOCK_TACK   = 7, // Dry band-passed percussive "tack" (Guard height feedback)
     AUDIO_WAVE_PROJ_WHOOSH  = 8, // Filtered aerodynamic rushing whoosh (Flying projectiles)
-    AUDIO_WAVE_HIT_IMPACT   = 9, // Punchy dry physical impact (Low/Mid/High/Air hits)
-    AUDIO_WAVE_METAL_CLASH  = 10 // Inharmonic metallic buzz/crack (Throws, Guard Crush, Counter)
+    AUDIO_WAVE_HIT_IMPACT   = 9,  // Punchy dry physical impact (Low/Mid/High/Air hits)
+    AUDIO_WAVE_METAL_CLASH  = 10, // Inharmonic metallic buzz/crack (Throws, Guard Crush, Counter)
+    AUDIO_WAVE_SINGING_BOWL = 11  // Warm resonant singing-bowl timbre (Stage wall preview)
 };
 
 // Initialize/shutdown the stereo PCM synthesizer (44100 Hz, 16-bit, 2ch via winmm waveOut).
@@ -25,6 +26,12 @@ void AudioSynthSetVolume(int volumePercent);
 
 // Immediately silence all active/scheduled voices (used before playing fresh previews).
 void AudioSynthStopAll();
+
+// Continuous lock-free singing-bowl ambience for stage corner wall proximity.
+//   gain      : target amplitude [0.0 = off .. 1.0+]
+//   pan       : target stereo pan [-1.0 = full left .. 0.0 = center .. +1.0 = full right]
+//   closeness : [0.0 = outer wall zone .. 1.0 = flush against corner] (enriches upper bowl harmonics)
+void AudioSynthSetWallAmbience(float gain, float pan, float closeness);
 
 // Schedule a single synthesized tone on the stereo mixer (non-blocking, thread-safe).
 //   wave       : timbre (wood tick / bell chime / alert)

@@ -1,4 +1,5 @@
 #include "combat_radar.h"
+#include "kof_edition.h"
 #include "audio_synth.h"
 #include "speech.h"
 #include "config.h"
@@ -10,92 +11,23 @@
 
 namespace {
 
-// ============================================================================
-// Verified kofxiii.exe RVAs (ImageBase = 0x00400000, ASLR-safe via exeBase)
-// ============================================================================
-static constexpr uintptr_t RVA_BATTLE_MGR_INIT_FLAG = 0x004320E4; // (uint8 & 1) != 0
-static constexpr uintptr_t RVA_PLAYER_CTRL_ARRAY    = 0x004320A0; // PlayerController*[2]
-static constexpr uintptr_t RVA_PLAYER_AI_FLAGS      = 0x003EA798; // uint32_t[2] (bit 0x02 = CrouchGuard)
+// Edition-specific OnlineMatchingImpl field offsets (Steam Edition vs Global Match)
+static constexpr uintptr_t OFF_OM_SE_IS_IDLE        = 0x1BFC; // uint8_t (vtable[0x48])
+static constexpr uintptr_t OFF_OM_SE_SLOT0_ACTIVE   = 0x1D38; // uint8_t (vtable[0x54])
+static constexpr uintptr_t OFF_OM_SE_SLOT1_ACTIVE   = 0x1DE8; // uint8_t (vtable[0x54])
+static constexpr uintptr_t OFF_OM_SE_INGAME_FLAG    = 0x1DF4; // uint8_t (vtable[0x60])
+static constexpr uintptr_t OFF_OM_SE_INGAME_STATE   = 0x1DF8; // uint32_t (vtable[0x60])
+static constexpr uintptr_t VT_OM_SE_IS_HOST         = 0x5C;
 
-// Verified PlayerSlot / IsHuman / OnlineMatching RVAs (disassembled from 0x421870, 0x422840, 0x469EC0, 0x469F30)
-static constexpr uintptr_t RVA_GAMEDATA_INIT_FLAG   = 0x00432074; // (uint8 & 1) != 0
-static constexpr uintptr_t RVA_PLAYER_SLOT_BASE     = 0x00431DD0; // stride 0x104 per player (+0x08=isHuman, +0x0C=pInputNode)
-static constexpr uintptr_t STRIDE_PLAYER_SLOT       = 0x104;
-static constexpr uintptr_t OFF_SLOT_IS_HUMAN        = 0x08;       // int32_t (1 == Human)
-static constexpr uintptr_t OFF_SLOT_INPUT_NODE      = 0x0C;       // InputNode* (+0x04 = int32_t userId)
-
-static constexpr uintptr_t RVA_ONLINE_MATCH_INIT    = 0x00432078; // (uint8 & 1) != 0
-static constexpr uintptr_t RVA_ONLINE_MATCH_OBJ     = 0x003F29F0; // OnlineMatchingImpl singleton
-static constexpr uintptr_t RVA_ONLINE_MATCH_VTABLE  = 0x00398414; // OnlineMatchingImpl vtable
-static constexpr uintptr_t OFF_OM_IS_IDLE           = 0x1BFC;     // uint8_t (vtable[0x48])
-static constexpr uintptr_t OFF_OM_SLOT0_ACTIVE      = 0x1D38;     // uint8_t (vtable[0x54])
-static constexpr uintptr_t OFF_OM_SLOT1_ACTIVE      = 0x1DE8;     // uint8_t (vtable[0x54])
-static constexpr uintptr_t OFF_OM_INGAME_FLAG       = 0x1DF4;     // uint8_t (vtable[0x60])
-static constexpr uintptr_t OFF_OM_INGAME_STATE      = 0x1DF8;     // uint32_t (vtable[0x60])
-
-// PlayerController offsets (disassembled from GetFighterHealth/Guard/Power/CC & SetFighterPosition)
-static constexpr uintptr_t OFF_PC_AVATAR_HOLDER     = 0x38;
-static constexpr uintptr_t OFF_PC_INPUT_BUF         = 0x3C; // InputHistory* (+0x4004 = idx & 0xFFF, +0x04 + idx*4 = dir bits)
-static constexpr uintptr_t OFF_PC_CUR_HP            = 0x50; // int32_t
-static constexpr uintptr_t OFF_PC_MAX_HP            = 0x54; // int32_t
-static constexpr uintptr_t OFF_PC_MAX_GUARD         = 0x68; // int32_t
-static constexpr uintptr_t OFF_PC_CUR_GUARD         = 0x6C; // float
-static constexpr uintptr_t OFF_PC_MAX_CC            = 0xC0; // float (Hyper Drive max)
-static constexpr uintptr_t OFF_PC_CUR_CC            = 0xC8; // float (Hyper Drive cur)
-static constexpr uintptr_t OFF_PC_HD_INACTIVE_FLAG  = 0xD4; // uint8_t (0 while HD active)
-static constexpr uintptr_t OFF_PC_POWER_SUB         = 0xD8; // float (0..100; reaches 100.0 at MAX stock!)
-static constexpr uintptr_t OFF_PC_POWER_STOCKS      = 0xDC; // uint32_t (0..maxStock-1)
-static constexpr uintptr_t OFF_PC_POWER_MAX_M1      = 0xE0; // int32_t (maxStock - 1, verified @0x4EA95B)
-
-// AvatarHolder -> AvatarProxy -> FighterCore chain (disassembled from 0x40D260, 0x40D7A0, 0x4174B0)
-static constexpr uintptr_t OFF_HOLDER_AVATAR        = 0x08;
-static constexpr uintptr_t OFF_AVATAR_CORE          = 0x08;
-static constexpr uintptr_t OFF_CORE_PARENT_HOLDER   = 0x18;
-static constexpr uintptr_t OFF_CORE_STATE_NO        = 0xA4; // int32_t (1=Stand, 2=Crouch, 19..32=Jump)
-static constexpr uintptr_t OFF_CORE_POS_X           = 0x120; // float
-static constexpr uintptr_t OFF_CORE_POS_Y           = 0x124; // float (0=ground, >0=airborne)
-static constexpr uintptr_t OFF_CORE_OWNER_PID       = 0x1C4; // int32_t (0=P1, 1=P2 for missiles/fighters)
-static constexpr uintptr_t OFF_CORE_FLAGS           = 0x1F4; // bit 0x80 = attached to parent
-
-// MissileController offsets (disassembled from 0x485DB0..0x485FFF)
-static constexpr uintptr_t OFF_MISSILE_TYPE         = 0x24;  // int32_t (0,1,2,6,7 = jumpable/standard)
-static constexpr uintptr_t OFF_MISSILE_STICKY       = 0x30;  // uint8_t (non-zero = sticky/trap)
-static constexpr uintptr_t OFF_MISSILE_INACTIVE     = 0x31;  // uint8_t (non-zero = inactive/expired)
-
-// Verified SNK Combat Judge Event ID global RVAs (exact push -> call 0x466520 -> mov [dst],eax trace)
-static constexpr uintptr_t RVA_EVT_GUARD_CRUSH      = 0x003E28E0; // ガードクラッシュ
-static constexpr uintptr_t RVA_EVT_AIR_CTR_UNTECH   = 0x003E28E4; // 空中カウンターダメージ受け身不可
-static constexpr uintptr_t RVA_EVT_AIR_CTR          = 0x003E28E8; // 空中カウンターダメージ
-static constexpr uintptr_t RVA_EVT_STAND_CTR        = 0x003E28EC; // カウンターダメージ
-static constexpr uintptr_t RVA_EVT_CROUCH_CTR       = 0x003E28F0; // 屈みカウンターダメージ
-static constexpr uintptr_t RVA_EVT_STUN             = 0x003E2904; // ピヨリ
-static constexpr uintptr_t RVA_EVT_THROW_HIT        = 0x003E290C; // 投げヒット
-static constexpr uintptr_t RVA_EVT_PROJ_GUARD       = 0x003E2930; // 飛び道具ガード
-static constexpr uintptr_t RVA_EVT_GUARD_SP         = 0x003E2960; // 必ガード
-static constexpr uintptr_t RVA_EVT_GUARD_HVY        = 0x003E2964; // 強ガード
-static constexpr uintptr_t RVA_EVT_GUARD_LGT        = 0x003E2968; // 弱ガード
-static constexpr uintptr_t RVA_EVT_GUARD_VLGT       = 0x003E296C; // 小弱ガード
-static constexpr uintptr_t RVA_EVT_CGUARD_SP        = 0x003E2970; // 屈み必ガード
-static constexpr uintptr_t RVA_EVT_CGUARD_HVY       = 0x003E2974; // 屈み強ガード
-static constexpr uintptr_t RVA_EVT_CGUARD_LGT       = 0x003E2978; // 屈み弱ガード
-static constexpr uintptr_t RVA_EVT_CGUARD_VLGT      = 0x003E297C; // 屈み小弱ガード
-static constexpr uintptr_t RVA_EVT_DMG_HEAD         = 0x003E29CC; // 頭ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_BODY         = 0x003E29D0; // 体ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_CROUCH       = 0x003E29D4; // 屈みダメージ
-static constexpr uintptr_t RVA_EVT_DMG_AIR          = 0x003E29D8; // 空中ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_AIR_UNTECH   = 0x003E29DC; // 空中ダメージ受け身不可
-static constexpr uintptr_t RVA_EVT_DMG_FIRE_HEAD    = 0x003E29E0; // 炎・頭ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_FIRE_BODY    = 0x003E29E4; // 炎・体ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_FIRE_CROUCH  = 0x003E29E8; // 炎・屈みダメージ
-static constexpr uintptr_t RVA_EVT_DMG_FIRE_AIR     = 0x003E29EC; // 炎・空中ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_GFIRE_HEAD   = 0x003E29F0; // 緑炎・頭ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_GFIRE_BODY   = 0x003E29F4; // 緑炎・体ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_GFIRE_CROUCH = 0x003E29F8; // 緑炎・屈みダメージ
-static constexpr uintptr_t RVA_EVT_DMG_GFIRE_AIR    = 0x003E29FC; // 緑炎・空中ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_ELEC_HEAD    = 0x003E2A00; // 電気・頭ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_ELEC_BODY    = 0x003E2A04; // 電気・体ダメージ
-static constexpr uintptr_t RVA_EVT_DMG_ELEC_CROUCH  = 0x003E2A08; // 電気・屈みダメージ
-static constexpr uintptr_t RVA_EVT_DMG_ELEC_AIR     = 0x003E2A0C; // 電気・空中ダメージ
+static constexpr uintptr_t OFF_OM_GM_IS_IDLE        = 0x1C3C; // uint8_t != 0 when idle (vtable[0x98])
+static constexpr uintptr_t OFF_OM_GM_NOT_LOBBY      = 0x1CAC; // int32_t == 0 when not in lobby mode (vtable[0xE4])
+static constexpr uintptr_t OFF_OM_GM_IN_SESSION     = 0x1CF0; // uint8_t != 0 while in online match session (vtable[0xB0])
+static constexpr uintptr_t OFF_OM_GM_MATCH_STATE    = 0x8F68; // uint8_t == 2 when in-game (vtable[0xB8])
+static constexpr uintptr_t VT_OM_GM_IS_HOST         = 0xAC;
+// Global Match local online player-side singleton (verified @0x4D4150 / @0x50F050):
+//   singleton at 0xDA7918 (init guard 0xDA7998), byte at +0x14 (0xDA792C): 0 = local is P1, non-zero = local is P2
+static constexpr uintptr_t RVA_GM_ONLINE_SIDE_INIT  = 0x009A7998;
+static constexpr uintptr_t RVA_GM_ONLINE_SIDE_IS_P2 = 0x009A792C;
 
 static constexpr int MAX_TRACKED_PROJS = 8;
 
@@ -199,6 +131,8 @@ static DWORD             g_previewMuteUntil = 0;
 static DWORD             g_resumeUnmuteAt   = 0; // 350ms grace window after menu close to prevent stray ticks
 static int               g_selectedCat      = 0; // 0=Radar, 1=Vida, 2=Poder, 3=HyperDrive
 static float             g_refFullDist     = 0.0f; // Auto-calibrated full-screen distance
+static float             g_stageWallHalfWidth = 789.0f; // Verified symmetric fighter corner limit across KOF XIII stages
+static bool              g_wallCornerLatched[2] = { false, false }; // [0]=left wall, [1]=right wall corner-touch hysteresis
 static bool              g_loggedBattleHdr = false;
 static int               g_stateLogCount   = 0;
 static int32_t           g_lastP2StateNo   = -1;
@@ -221,20 +155,21 @@ static inline float ClampF(float v, float lo, float hi) {
 }
 
 static bool ReadFighterWorldPos(uintptr_t pCore, float* outX, float* outY, int depth = 0) {
-    if (depth > 3 || !IsValidPtr(pCore, 0x1F8)) return false;
-    float x = *(const float*)(pCore + OFF_CORE_POS_X);
-    float y = *(const float*)(pCore + OFF_CORE_POS_Y);
+    const KofOffsets& off = KofGetOffsets();
+    if (depth > 3 || !IsValidPtr(pCore, off.offCoreFlags + 4u)) return false;
+    float x = *(const float*)(pCore + off.offCorePosX);
+    float y = *(const float*)(pCore + off.offCorePosY);
 
     // Sanity check for NaN / absurd values
     if (!(x > -100000.0f && x < 100000.0f) || !(y > -100000.0f && y < 100000.0f)) {
         return false;
     }
 
-    uint8_t flags = *(const uint8_t*)(pCore + OFF_CORE_FLAGS);
+    uint8_t flags = *(const uint8_t*)(pCore + off.offCoreFlags);
     if ((flags & 0x80) != 0) {
-        uintptr_t pParentHolder = *(const uintptr_t*)(pCore + OFF_CORE_PARENT_HOLDER);
+        uintptr_t pParentHolder = *(const uintptr_t*)(pCore + off.offCoreParentHolder);
         if (IsValidPtr(pParentHolder, 0x10)) {
-            uintptr_t pParentCore = *(const uintptr_t*)(pParentHolder + OFF_AVATAR_CORE);
+            uintptr_t pParentCore = *(const uintptr_t*)(pParentHolder + off.offAvatarCore);
             float px = 0.0f, py = 0.0f;
             if (pParentCore && pParentCore != pCore && ReadFighterWorldPos(pParentCore, &px, &py, depth + 1)) {
                 x += px;
@@ -252,54 +187,53 @@ static bool ReadFighterSnapshot(int pid, FighterSnapshot* out) {
     memset(out, 0, sizeof(*out));
     if (!g_exeBase || (pid != 0 && pid != 1)) return false;
 
-    uintptr_t flagAddr = g_exeBase + RVA_BATTLE_MGR_INIT_FLAG;
-    if (!IsValidPtr(flagAddr, 1)) return false;
-    if ((*(const uint8_t*)flagAddr & 1) == 0) return false;
+    const KofOffsets& off = KofGetOffsets();
+    if (!KofIsStaticInitialized(g_exeBase, off.rvaBattleMgrInitFlag)) return false;
 
-    uintptr_t arrAddr = g_exeBase + RVA_PLAYER_CTRL_ARRAY + (uintptr_t)pid * 4;
+    uintptr_t arrAddr = g_exeBase + off.rvaPlayerCtrlArray + (uintptr_t)pid * 4;
     if (!IsValidPtr(arrAddr, 4)) return false;
     uintptr_t pPlayer = *(const uintptr_t*)arrAddr;
-    if (!IsValidPtr(pPlayer, 0xE8)) return false;
+    if (!IsValidPtr(pPlayer, off.offPcPowerMaxM1 + 8u)) return false;
 
-    int32_t curHP = *(const int32_t*)(pPlayer + OFF_PC_CUR_HP);
-    int32_t maxHP = *(const int32_t*)(pPlayer + OFF_PC_MAX_HP);
+    int32_t curHP = *(const int32_t*)(pPlayer + off.offPcCurHp);
+    int32_t maxHP = *(const int32_t*)(pPlayer + off.offPcMaxHp);
     if (maxHP <= 0 || maxHP > 100000) return false;
     if (curHP < 0) curHP = 0;
 
-    int32_t maxGuard = *(const int32_t*)(pPlayer + OFF_PC_MAX_GUARD);
-    float   curGuard = *(const float*)(pPlayer + OFF_PC_CUR_GUARD);
-    float   maxCC    = *(const float*)(pPlayer + OFF_PC_MAX_CC);
-    float   curCC    = *(const float*)(pPlayer + OFF_PC_CUR_CC);
-    uint8_t hdInact  = *(const uint8_t*)(pPlayer + OFF_PC_HD_INACTIVE_FLAG);
-    float   powSub   = *(const float*)(pPlayer + OFF_PC_POWER_SUB);
-    int32_t powStk   = *(const int32_t*)(pPlayer + OFF_PC_POWER_STOCKS);
-    int32_t maxStkM1 = *(const int32_t*)(pPlayer + OFF_PC_POWER_MAX_M1);
+    int32_t maxGuard = *(const int32_t*)(pPlayer + off.offPcMaxGuard);
+    float   curGuard = *(const float*)(pPlayer + off.offPcCurGuard);
+    float   maxCC    = *(const float*)(pPlayer + off.offPcMaxCc);
+    float   curCC    = *(const float*)(pPlayer + off.offPcCurCc);
+    uint8_t hdInact  = *(const uint8_t*)(pPlayer + off.offPcHdInactive);
+    float   powSub   = *(const float*)(pPlayer + off.offPcPowerSub);
+    int32_t powStk   = *(const int32_t*)(pPlayer + off.offPcPowerStocks);
+    int32_t maxStkM1 = *(const int32_t*)(pPlayer + off.offPcPowerMaxM1);
 
-    uintptr_t pHolder = *(const uintptr_t*)(pPlayer + OFF_PC_AVATAR_HOLDER);
+    uintptr_t pHolder = *(const uintptr_t*)(pPlayer + off.offPcAvatarHolder);
     if (!IsValidPtr(pHolder, 0x10)) return false;
-    uintptr_t pAvatar = *(const uintptr_t*)(pHolder + OFF_HOLDER_AVATAR);
+    uintptr_t pAvatar = *(const uintptr_t*)(pHolder + off.offHolderAvatar);
     if (!IsValidPtr(pAvatar, 0x10)) return false;
-    uintptr_t pCore   = *(const uintptr_t*)(pAvatar + OFF_AVATAR_CORE);
-    if (!IsValidPtr(pCore, 0x1F8)) return false;
+    uintptr_t pCore   = *(const uintptr_t*)(pAvatar + off.offAvatarCore);
+    if (!IsValidPtr(pCore, off.offCoreFlags + 4u)) return false;
 
     float wx = 0.0f, wy = 0.0f;
     if (!ReadFighterWorldPos(pCore, &wx, &wy)) return false;
 
-    int32_t stateNo = *(const int32_t*)(pCore + OFF_CORE_STATE_NO);
+    int32_t stateNo = *(const int32_t*)(pCore + off.offCoreStateNo);
 
     uint32_t aiFlags = 0;
-    uintptr_t aiFlagAddr = g_exeBase + RVA_PLAYER_AI_FLAGS + (uintptr_t)pid * 4;
+    uintptr_t aiFlagAddr = g_exeBase + off.rvaPlayerAiFlags + (uintptr_t)pid * 4;
     if (IsValidPtr(aiFlagAddr, 4)) {
         aiFlags = *(const uint32_t*)aiFlagAddr;
     }
 
-    // Live 8-way directional input bits from PlayerController->InputHistory (+0x3C) (verified from live log):
+    // Live 8-way directional input bits from PlayerController->InputHistory (verified SE & GM):
     //   0x01=Right, 0x02=UpRight, 0x04=Up, 0x08=UpLeft, 0x10=Left, 0x20=DownLeft, 0x40=Down, 0x80=DownRight
     uint32_t inputBits = 0;
-    uintptr_t pInputBuf = *(const uintptr_t*)(pPlayer + OFF_PC_INPUT_BUF);
-    if (IsValidPtr(pInputBuf + 0x4004u, 4)) {
-        uint32_t idx = (*(const uint32_t*)(pInputBuf + 0x4004u)) & 0xFFFu;
-        uintptr_t entryAddr = pInputBuf + 4u + (uintptr_t)idx * 4u;
+    uintptr_t pInputBuf = *(const uintptr_t*)(pPlayer + off.offPcInputBuf);
+    if (IsValidPtr(pInputBuf + off.offInputBufIdx, 4)) {
+        uint32_t idx = (*(const uint32_t*)(pInputBuf + off.offInputBufIdx)) & 0xFFFu;
+        uintptr_t entryAddr = pInputBuf + off.offInputBufArr + (uintptr_t)idx * 4u;
         if (IsValidPtr(entryAddr, 4)) {
             inputBits = *(const uint32_t*)entryAddr;
         }
@@ -752,6 +686,29 @@ static void PlayCategoryPreview(int cat) {
         PlayHitCue(0, HIT_CUE_THROW,  -0.84f, false, 500);
         PlayHitCue(0, HIT_CUE_GROUND, -0.84f, true,  780);
         previewDurationMs = 1100;
+    } else if (cat == 7) {
+        // Paredes del escenario: blooming Gmaj9 harmonic pad gliding inward (-1.0 -> -0.20 left, +1.0 -> +0.20 right)
+        // with delicate crystal corner-touch shimmer at the edge!
+        float vol = ClampF((float)g_config.combatWallVolume * 0.01f, 0.0f, 2.0f);
+        if (vol > 0.001f) {
+            auto PlayWallSweep = [vol](float sign, int t0) {
+                // Stage 1 (far): warm root + fifth hard-panned on wall ear
+                AudioSynthPlayNote(AUDIO_WAVE_SINGING_BOWL, 196.00f, 440, sign * 1.00f, ClampF(0.24f * vol, 0.0f, 1.5f), t0 +   0);
+                AudioSynthPlayNote(AUDIO_WAVE_SINGING_BOWL, 293.66f, 440, sign * 1.00f, ClampF(0.18f * vol, 0.0f, 1.5f), t0 +  30);
+                // Stage 2 (mid): glides inward to +-0.58 while 9th (A4) & maj3rd (B4) bloom
+                AudioSynthPlayNote(AUDIO_WAVE_SINGING_BOWL, 196.00f, 460, sign * 0.58f, ClampF(0.26f * vol, 0.0f, 1.5f), t0 + 260);
+                AudioSynthPlayNote(AUDIO_WAVE_SINGING_BOWL, 440.00f, 460, sign * 0.58f, ClampF(0.20f * vol, 0.0f, 1.5f), t0 + 290);
+                AudioSynthPlayNote(AUDIO_WAVE_SINGING_BOWL, 493.88f, 460, sign * 0.52f, ClampF(0.17f * vol, 0.0f, 1.5f), t0 + 330);
+                // Stage 3 (corner): settles at +-0.20 with full chord + crystalline corner-touch shimmer (B4->D5->G5)
+                AudioSynthPlayNote(AUDIO_WAVE_SINGING_BOWL, 293.66f, 520, sign * 0.20f, ClampF(0.26f * vol, 0.0f, 1.5f), t0 + 540);
+                AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD,         493.88f, 260, sign * 0.22f, ClampF(0.18f * vol, 0.0f, 1.5f), t0 + 580);
+                AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD,         587.33f, 300, sign * 0.20f, ClampF(0.22f * vol, 0.0f, 1.5f), t0 + 635);
+                AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD,         783.99f, 380, sign * 0.18f, ClampF(0.20f * vol, 0.0f, 1.5f), t0 + 695);
+            };
+            PlayWallSweep(-1.0f,    0);
+            PlayWallSweep( 1.0f, 1180);
+        }
+        previewDurationMs = 2350;
     }
     g_previewMuteUntil = GetTickCount() + (DWORD)previewDurationMs;
 }
@@ -773,6 +730,7 @@ static void ResetTrackers() {
     g_lastThrowMs[0]      = g_lastThrowMs[1]      = 0;
     g_lastStunMs[0]       = g_lastStunMs[1]       = 0;
     g_gaugeQueueEndMs[0]  = g_gaugeQueueEndMs[1]  = 0;
+    g_wallCornerLatched[0] = g_wallCornerLatched[1] = false;
     memset(g_guardStance, 0, sizeof(g_guardStance));
     if (g_projCsInit) {
         EnterCriticalSection(&g_projCs);
@@ -790,17 +748,17 @@ static inline uint32_t ReadGlobalEventId(uintptr_t rva) {
 
 static int ResolveAvatarOwnerPid(void* pAvatar) {
     if (!pAvatar || !g_exeBase) return -1;
-    uintptr_t flagAddr = g_exeBase + RVA_BATTLE_MGR_INIT_FLAG;
-    if (!IsValidPtr(flagAddr, 1) || ((*(const uint8_t*)flagAddr) & 1) == 0) return -1;
+    const KofOffsets& off = KofGetOffsets();
+    if (!KofIsStaticInitialized(g_exeBase, off.rvaBattleMgrInitFlag)) return -1;
 
     for (int pid = 0; pid < 2; ++pid) {
-        uintptr_t arrAddr = g_exeBase + RVA_PLAYER_CTRL_ARRAY + (uintptr_t)pid * 4;
+        uintptr_t arrAddr = g_exeBase + off.rvaPlayerCtrlArray + (uintptr_t)pid * 4;
         if (!IsValidPtr(arrAddr, 4)) continue;
         uintptr_t pPlayer = *(const uintptr_t*)arrAddr;
         if (!IsValidPtr(pPlayer, 0x40)) continue;
-        uintptr_t pHolder = *(const uintptr_t*)(pPlayer + OFF_PC_AVATAR_HOLDER);
+        uintptr_t pHolder = *(const uintptr_t*)(pPlayer + off.offPcAvatarHolder);
         if (!IsValidPtr(pHolder, 0x10)) continue;
-        void* pAv = *(void* const*)(pHolder + OFF_HOLDER_AVATAR);
+        void* pAv = *(void* const*)(pHolder + off.offHolderAvatar);
         if (pAv == pAvatar) return pid;
     }
     return -1;
@@ -1126,25 +1084,99 @@ static void UpdateOpponentRadarTick(const FighterSnapshot& me, const FighterSnap
     PlayRadarTickSample(posture, hNorm, pan, 1.0f - normDist, 0);
 }
 
+// Shared online session & local side query (verified for both Steam Edition 2013 & Global Match 2025).
+// Works across Character Select, Order Select, Battle, and Post-Match Result screens!
+static void QueryOnlineSessionState(bool* outInSession, bool* outInBattle, int* outLocalPid, bool* outIsHost) {
+    bool inSession = false;
+    bool inBattle  = false;
+    int  localPid  = -1;
+    bool isHost    = false;
+
+    if (!g_exeBase) g_exeBase = (uintptr_t)GetModuleHandleW(nullptr);
+    if (g_exeBase) {
+        const KofOffsets& off = KofGetOffsets();
+        uintptr_t om = g_exeBase + off.rvaOnlineMatchObj;
+        if (KofIsStaticInitialized(g_exeBase, off.rvaOnlineMatchInit)) {
+            if (KofIsGlobalMatch()) {
+                if (IsValidPtr(om, OFF_OM_GM_MATCH_STATE + 4u)) {
+                    uintptr_t vt = *(const uintptr_t*)om;
+                    if (vt == (g_exeBase + off.rvaOnlineMatchVtable)) {
+                        // Exact game.exe online check (@0x448CAA, @0x48D899, @0x48DA6D):
+                        //   if (isNotLobby && isIdle) -> NOT online
+                        bool isNotLobby = (*(const int32_t*)(om + OFF_OM_GM_NOT_LOBBY)) == 0;
+                        bool isIdle     = (*(const uint8_t*)(om + OFF_OM_GM_IS_IDLE)) != 0;
+                        bool sessFlag   = (*(const uint8_t*)(om + OFF_OM_GM_IN_SESSION)) != 0;
+                        bool battleFlag = (*(const uint8_t*)(om + OFF_OM_GM_MATCH_STATE)) == 2;
+                        if (!(isNotLobby && isIdle) && (sessFlag || battleFlag)) {
+                            inSession = true;
+                            inBattle  = battleFlag;
+                            // Primary local side check: pure read-only byte from game.exe @0x4D4150 (0xDA792C)
+                            if (KofIsStaticInitialized(g_exeBase, RVA_GM_ONLINE_SIDE_INIT) &&
+                                IsValidPtr(g_exeBase + RVA_GM_ONLINE_SIDE_IS_P2, 1)) {
+                                uint8_t isP2Byte = *(const uint8_t*)(g_exeBase + RVA_GM_ONLINE_SIDE_IS_P2);
+                                localPid = (isP2Byte != 0) ? 1 : 0;
+                                isHost   = (localPid == 0);
+                            } else if (IsValidPtr(vt + VT_OM_GM_IS_HOST, 4)) {
+                                typedef bool (__thiscall *MatchIsHostFn)(void*);
+                                MatchIsHostFn fnIsHost = *(const MatchIsHostFn*)(vt + VT_OM_GM_IS_HOST);
+                                if (fnIsHost) {
+                                    isHost   = fnIsHost((void*)om);
+                                    localPid = isHost ? 0 : 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (IsValidPtr(om, 0x1E00)) {
+                uintptr_t vt = *(const uintptr_t*)om;
+                bool isIdle     = (*(const uint8_t*)(om + OFF_OM_SE_IS_IDLE)) != 0;
+                bool hasMembers = ((*(const uint8_t*)(om + OFF_OM_SE_SLOT0_ACTIVE)) != 0) ||
+                                  ((*(const uint8_t*)(om + OFF_OM_SE_SLOT1_ACTIVE)) != 0);
+                bool inGame     = ((*(const uint8_t*)(om + OFF_OM_SE_INGAME_FLAG)) != 0) ||
+                                  ((*(const uint32_t*)(om + OFF_OM_SE_INGAME_STATE)) != 0);
+                if (!isIdle && hasMembers && vt == (g_exeBase + off.rvaOnlineMatchVtable)) {
+                    inSession = true;
+                    inBattle  = inGame;
+                    if (IsValidPtr(vt + VT_OM_SE_IS_HOST, 4)) {
+                        typedef bool (__thiscall *MatchIsHostFn)(void*);
+                        MatchIsHostFn fnIsHost = *(const MatchIsHostFn*)(vt + VT_OM_SE_IS_HOST);
+                        if (fnIsHost) {
+                            isHost   = fnIsHost((void*)om);
+                            localPid = isHost ? 0 : 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (outInSession) *outInSession = inSession;
+    if (outInBattle)  *outInBattle  = inBattle;
+    if (outLocalPid)  *outLocalPid  = localPid;
+    if (outIsHost)    *outIsHost    = isHost;
+}
+
 static BattlePlayerRole DetectAndStoreBattleRole(bool forceLog) {
     bool replay = (InterlockedCompareExchange(&g_replayMode, 1, 1) == 1);
     int  p1Human = -1, p2Human = -1;
     int  p1Uid = -99, p2Uid = -99;
-    bool onlineInGame = false;
-    bool onlineIsHost = false;
+    bool onlineInSession = false;
+    bool onlineInGame    = false;
+    int  onlineLocalPid  = -1;
+    bool onlineIsHost    = false;
 
     if (g_exeBase) {
+        const KofOffsets& off = KofGetOffsets();
         // 1. Read P1/P2 IsHuman & InputNode userId from verified GameData PlayerSlot structs
-        uintptr_t gdFlag = g_exeBase + RVA_GAMEDATA_INIT_FLAG;
-        if (IsValidPtr(gdFlag, 1) && ((*(const uint8_t*)gdFlag) & 1) != 0) {
+        if (KofIsStaticInitialized(g_exeBase, off.rvaGameDataInitFlag)) {
             for (int pid = 0; pid < 2; ++pid) {
-                uintptr_t slotAddr = g_exeBase + RVA_PLAYER_SLOT_BASE + (uintptr_t)pid * STRIDE_PLAYER_SLOT;
+                uintptr_t slotAddr = g_exeBase + off.rvaPlayerSlotBase + (uintptr_t)pid * off.stridePlayerSlot;
                 if (IsValidPtr(slotAddr, 0x14)) {
-                    int32_t h = *(const int32_t*)(slotAddr + OFF_SLOT_IS_HUMAN);
+                    int32_t h = *(const int32_t*)(slotAddr + off.offSlotIsHuman);
                     int32_t uid = -1;
-                    uintptr_t pNode = *(const uintptr_t*)(slotAddr + OFF_SLOT_INPUT_NODE);
-                    if (IsValidPtr(pNode, 0x10)) {
-                        uid = *(const int32_t*)(pNode + 0x04);
+                    uintptr_t pNode = *(const uintptr_t*)(slotAddr + off.offSlotInputNode);
+                    if (IsValidPtr(pNode, off.offInputNodeUserId + 4u)) {
+                        uid = *(const int32_t*)(pNode + off.offInputNodeUserId);
                     }
                     if (pid == 0) { p1Human = (h == 1) ? 1 : 0; p1Uid = uid; }
                     else          { p2Human = (h == 1) ? 1 : 0; p2Uid = uid; }
@@ -1152,26 +1184,18 @@ static BattlePlayerRole DetectAndStoreBattleRole(bool forceLog) {
             }
         }
 
-        // 2. Check OnlineMatchingImpl singleton (exact MatchIsInGame & MatchIsHost logic)
-        uintptr_t omFlag = g_exeBase + RVA_ONLINE_MATCH_INIT;
-        uintptr_t om     = g_exeBase + RVA_ONLINE_MATCH_OBJ;
-        if (IsValidPtr(omFlag, 1) && ((*(const uint8_t*)omFlag) & 1) != 0 && IsValidPtr(om, 0x1E00)) {
-            uintptr_t vt = *(const uintptr_t*)om;
-            bool isIdle     = (*(const uint8_t*)(om + OFF_OM_IS_IDLE)) != 0;
-            bool hasMembers = ((*(const uint8_t*)(om + OFF_OM_SLOT0_ACTIVE)) != 0) ||
-                              ((*(const uint8_t*)(om + OFF_OM_SLOT1_ACTIVE)) != 0);
-            bool inGame     = ((*(const uint8_t*)(om + OFF_OM_INGAME_FLAG)) != 0) ||
-                              ((*(const uint32_t*)(om + OFF_OM_INGAME_STATE)) != 0);
-            if (!isIdle && hasMembers && inGame && vt == (g_exeBase + RVA_ONLINE_MATCH_VTABLE)) {
-                onlineInGame = true;
-                // vtable[0x5C] = MatchIsHost() (safe on game main thread, read-only Steam lobby owner check)
-                if (IsValidPtr(vt + 0x5C, 4)) {
-                    typedef bool (__thiscall *MatchIsHostFn)(void*);
-                    MatchIsHostFn fnIsHost = *(const MatchIsHostFn*)(vt + 0x5C);
-                    if (fnIsHost) {
-                        onlineIsHost = fnIsHost((void*)om);
-                    }
-                }
+        // 2. Query OnlineMatchingImpl + GM local-player-side singleton
+        QueryOnlineSessionState(&onlineInSession, &onlineInGame, &onlineLocalPid, &onlineIsHost);
+
+        // 3. Global Match safety net: Online rollback InputNodes ALWAYS have p1Uid == -2 && p2Uid == -3
+        //    (verified @0x4D45B5 / @0x4D45E5). Never fall back to LOCAL_2P during an online match!
+        if (!onlineInGame && KofIsGlobalMatch() && p1Uid == -2 && p2Uid == -3) {
+            onlineInGame = true;
+            if (onlineLocalPid < 0 &&
+                KofIsStaticInitialized(g_exeBase, RVA_GM_ONLINE_SIDE_INIT) &&
+                IsValidPtr(g_exeBase + RVA_GM_ONLINE_SIDE_IS_P2, 1)) {
+                onlineLocalPid = (*(const uint8_t*)(g_exeBase + RVA_GM_ONLINE_SIDE_IS_P2) != 0) ? 1 : 0;
+                onlineIsHost   = (onlineLocalPid == 0);
             }
         }
     }
@@ -1179,9 +1203,10 @@ static BattlePlayerRole DetectAndStoreBattleRole(bool forceLog) {
     BattlePlayerRole role = ROLE_LOCAL_P1;
     if (replay) {
         role = ROLE_SPECTATOR;
-    } else if (onlineInGame) {
-        // KOF XIII Steam Edition Online: Host = 1P (slot 0), Guest = 2P (slot 1)
-        role = onlineIsHost ? ROLE_LOCAL_P1 : ROLE_LOCAL_P2;
+    } else if (onlineInGame || (onlineInSession && p1Human == 1 && p2Human == 1)) {
+        if (onlineLocalPid == 1)      role = ROLE_LOCAL_P2;
+        else if (onlineLocalPid == 0) role = ROLE_LOCAL_P1;
+        else                          role = onlineIsHost ? ROLE_LOCAL_P1 : ROLE_LOCAL_P2;
     } else if (p1Human >= 0 && p2Human >= 0) {
         if (p1Human == 1 && p2Human == 0)      role = ROLE_LOCAL_P1;
         else if (p1Human == 0 && p2Human == 1) role = ROLE_LOCAL_P2;
@@ -1192,9 +1217,9 @@ static BattlePlayerRole DetectAndStoreBattleRole(bool forceLog) {
     LONG prevRole = InterlockedExchange(&g_battleRole, (LONG)role);
     if (forceLog || prevRole != (LONG)role) {
         static const char* const kRoleNames[4] = { "LOCAL_P1", "LOCAL_P2", "LOCAL_2P", "SPECTATOR" };
-        LogEvent("COMBAT", "Auto-role=%s (p1Human=%d p2Human=%d p1Uid=%d p2Uid=%d online=%d isHost=%d replay=%d)",
+        LogEvent("COMBAT", "Auto-role=%s (p1Human=%d p2Human=%d p1Uid=%d p2Uid=%d online=%d localPid=%d isHost=%d replay=%d)",
                  kRoleNames[(int)role], p1Human, p2Human, p1Uid, p2Uid,
-                 onlineInGame ? 1 : 0, onlineIsHost ? 1 : 0, replay ? 1 : 0);
+                 (onlineInGame || onlineInSession) ? 1 : 0, onlineLocalPid, onlineIsHost ? 1 : 0, replay ? 1 : 0);
     }
     return role;
 }
@@ -1270,8 +1295,8 @@ void CombatRadarSetPaused(bool paused) {
             AudioSynthStopAll();
         }
     } else {
-        // 350ms grace delay prevents stray ticks during Practice Menu <-> Command List transitions (~210-285ms)
-        g_resumeUnmuteAt = GetTickCount() + 350;
+        // 500ms grace delay prevents stray ticks during Practice Menu <-> Command List / Backspace hide transitions
+        g_resumeUnmuteAt = GetTickCount() + 500;
     }
     if (prev != (paused ? 1 : 0)) {
         LogEvent("COMBAT", "Combat audio %s", paused ? "PAUSED" : "RESUMED");
@@ -1281,6 +1306,105 @@ void CombatRadarSetPaused(bool paused) {
 void CombatRadarOnNewRound() {
     DetectAndStoreBattleRole(false);
     InterlockedExchange(&g_resetRequested, 1);
+    AudioSynthSetWallAmbience(0.0f, 0.0f, 0.0f);
+}
+
+bool CombatRadarIsSceneAdvanceLocked() {
+    if (!g_exeBase) g_exeBase = (uintptr_t)GetModuleHandleW(nullptr);
+    if (!g_exeBase) return false;
+    const KofOffsets& off = KofGetOffsets();
+    if (!KofIsStaticInitialized(g_exeBase, off.rvaSceneAdvInitFlag)) return false;
+    uintptr_t lockAddr = g_exeBase + off.rvaSceneAdvanceLock;
+    if (!IsValidPtr(lockAddr, 1)) return false;
+    return (*(const uint8_t*)lockAddr) != 0;
+}
+
+int CombatRadarGetOnlineLocalPid() {
+    bool inSession = false, inBattle = false;
+    int localPid = -1;
+    QueryOnlineSessionState(&inSession, &inBattle, &localPid, nullptr);
+    if (inSession || inBattle) {
+        return (localPid == 1) ? 1 : 0;
+    }
+    // Global Match fallback: check if Rollback online InputNodes (-2 / -3) are active in GameData
+    if (g_exeBase && KofIsGlobalMatch()) {
+        const KofOffsets& off = KofGetOffsets();
+        if (KofIsStaticInitialized(g_exeBase, off.rvaGameDataInitFlag)) {
+            int uids[2] = { -1, -1 };
+            for (int pid = 0; pid < 2; ++pid) {
+                uintptr_t slotAddr = g_exeBase + off.rvaPlayerSlotBase + (uintptr_t)pid * off.stridePlayerSlot;
+                if (IsValidPtr(slotAddr, 0x14)) {
+                    uintptr_t pNode = *(const uintptr_t*)(slotAddr + off.offSlotInputNode);
+                    if (IsValidPtr(pNode, off.offInputNodeUserId + 4u)) {
+                        uids[pid] = *(const int32_t*)(pNode + off.offInputNodeUserId);
+                    }
+                }
+            }
+            if (uids[0] == -2 && uids[1] == -3) {
+                if (KofIsStaticInitialized(g_exeBase, RVA_GM_ONLINE_SIDE_INIT) &&
+                    IsValidPtr(g_exeBase + RVA_GM_ONLINE_SIDE_IS_P2, 1)) {
+                    return (*(const uint8_t*)(g_exeBase + RVA_GM_ONLINE_SIDE_IS_P2) != 0) ? 1 : 0;
+                }
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+static void PlayWallCornerTouchShimmer(float pan, float vol) {
+    // Delicate 3-note Maj9 crystalline harp kiss (B4 -> D5 -> G5) confirming physical corner contact
+    AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 493.88f, 220, pan, ClampF(0.16f * vol, 0.0f, 1.5f),   0);
+    AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 587.33f, 260, pan, ClampF(0.20f * vol, 0.0f, 1.5f),  55);
+    AudioSynthPlayNote(AUDIO_WAVE_HARP_CHORD, 783.99f, 340, pan, ClampF(0.18f * vol, 0.0f, 1.5f), 115);
+}
+
+static void UpdateStageWallAmbience(const FighterSnapshot& me, DWORD now) {
+    if (g_config.combatWallVolume <= 0 ||
+        (g_previewMuteUntil != 0 && (int32_t)(now - g_previewMuteUntil) < 0) ||
+        (g_resumeUnmuteAt   != 0 && (int32_t)(now - g_resumeUnmuteAt)   < 0)) {
+        AudioSynthSetWallAmbience(0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    float absX = AbsF(me.posX);
+    if (absX > g_stageWallHalfWidth && absX < 1400.0f) {
+        g_stageWallHalfWidth = absX;
+    }
+
+    // Detection zone: outer 280 units (~35% from center to corner). Completely silent in neutral mid-stage!
+    static constexpr float kWallZone = 280.0f;
+    float distLeft  = me.posX + g_stageWallHalfWidth;
+    float distRight = g_stageWallHalfWidth - me.posX;
+    if (distLeft  < 0.0f) distLeft  = 0.0f;
+    if (distRight < 0.0f) distRight = 0.0f;
+
+    // Reset corner-touch latch once fighter moves comfortably away from that wall
+    if (distLeft  >= 95.0f) g_wallCornerLatched[0] = false;
+    if (distRight >= 95.0f) g_wallCornerLatched[1] = false;
+
+    float minDist = (distLeft <= distRight) ? distLeft : distRight;
+    if (minDist >= kWallZone) {
+        AudioSynthSetWallAmbience(0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    bool isLeftWall = (distLeft <= distRight);
+    float closeness = ClampF((kWallZone - minDist) / kWallZone, 0.0f, 1.0f);
+    // Pan starts hard-panned on the approaching wall's ear (-1.0 / +1.0) and glides inward
+    // toward center, settling at +-0.20 at full corner contact so left vs right remains unambiguous!
+    float pan = isLeftWall ? (-1.0f + 0.80f * closeness) : (1.0f - 0.80f * closeness);
+    float vol = ClampF((float)g_config.combatWallVolume * 0.01f, 0.0f, 2.0f);
+    float curve = closeness * (0.38f + 0.62f * closeness);
+    float gain = (0.08f + 0.36f * curve) * vol;
+    AudioSynthSetWallAmbience(gain, pan, closeness);
+
+    // One-shot delicate crystal shimmer when physically reaching the corner edge
+    int sideIdx = isLeftWall ? 0 : 1;
+    if (minDist <= 28.0f && !g_wallCornerLatched[sideIdx]) {
+        g_wallCornerLatched[sideIdx] = true;
+        PlayWallCornerTouchShimmer(pan, vol);
+    }
 }
 
 static void UpdateGuardStanceForPlayer(int pid, const FighterSnapshot& me, const FighterSnapshot& other, DWORD now) {
@@ -1310,14 +1434,19 @@ static void UpdateGuardStanceForPlayer(int pid, const FighterSnapshot& me, const
     uint32_t backBit     = facingRight ? 0x10u : 0x01u; // Left (4) if facing right, Right (6) if facing left
     uint32_t downBackBit = facingRight ? 0x20u : 0x80u; // Down-Left (1) if facing right, Down-Right (3) if facing left
 
-    bool attacking = ((me.aiFlags & 0x10u) != 0);
+    bool attacking = ((me.aiFlags & 0x10u) != 0) || (me.stateNo >= 150);
     bool grounded  = (me.posY <= 12.0f);
+
+    // Fair-play / cleanliness: during Online matches, never read raw stick inputs of the remote opponent
+    // (only use visible crouch/block states for the opponent; use full stick+state feedback for local player).
+    int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+    bool allowRawInput = (onlineLocalPid < 0) || (pid == onlineLocalPid);
 
     GuardStance desired = GUARD_STANCE_NONE;
     if (grounded && !attacking) {
-        if ((me.inputBits & downBackBit) != 0 || (me.aiFlags & 0x02u) != 0) {
+        if ((allowRawInput && (me.inputBits & downBackBit) != 0) || (me.aiFlags & 0x02u) != 0) {
             desired = GUARD_STANCE_CROUCH;
-        } else if ((me.inputBits & backBit) != 0 || (me.aiFlags & 0x01u) != 0) {
+        } else if ((allowRawInput && (me.inputBits & backBit) != 0) || (me.aiFlags & 0x01u) != 0) {
             desired = GUARD_STANCE_STAND;
         }
     }
@@ -1369,8 +1498,12 @@ static void UpdateGuardStanceForPlayer(int pid, const FighterSnapshot& me, const
 
 void CombatRadarTick() {
     if (!g_config.combatAudioEnabled || !AudioSynthIsReady()) return;
-    if (InterlockedCompareExchange(&g_battleActive, 1, 1) != 1) return;
-    if (InterlockedCompareExchange(&g_battlePaused, 1, 1) == 1) return;
+    if (InterlockedCompareExchange(&g_battleActive, 1, 1) != 1 ||
+        InterlockedCompareExchange(&g_battlePaused, 1, 1) == 1 ||
+        CombatRadarIsSceneAdvanceLocked()) {
+        AudioSynthSetWallAmbience(0.0f, 0.0f, 0.0f);
+        return;
+    }
 
     if (InterlockedExchange(&g_resetRequested, 0) == 1) {
         ResetTrackers();
@@ -1378,6 +1511,7 @@ void CombatRadarTick() {
 
     FighterSnapshot p1, p2;
     if (!ReadFighterSnapshot(0, &p1) || !ReadFighterSnapshot(1, &p2)) {
+        AudioSynthSetWallAmbience(0.0f, 0.0f, 0.0f);
         return;
     }
 
@@ -1402,8 +1536,16 @@ void CombatRadarTick() {
 
     UpdateTrackedProjectilesAudio(p1, p2, now);
 
+    LONG role = InterlockedCompareExchange(&g_battleRole, 0, 0);
+    if (role == ROLE_LOCAL_P1) {
+        UpdateStageWallAmbience(p1, now);
+    } else if (role == ROLE_LOCAL_P2) {
+        UpdateStageWallAmbience(p2, now);
+    } else {
+        AudioSynthSetWallAmbience(0.0f, 0.0f, 0.0f);
+    }
+
     if (g_config.combatRadarTick) {
-        LONG role = InterlockedCompareExchange(&g_battleRole, 0, 0);
         if (role == ROLE_LOCAL_P1) {
             UpdateOpponentRadarTick(p1, p2, 2, now);
         } else if (role == ROLE_LOCAL_P2) {
@@ -1427,12 +1569,14 @@ void CombatRadarOnCombatEvent(void* pAvatar, unsigned int eventId) {
     DWORD now = GetTickCount();
     if (g_previewMuteUntil != 0 && (int32_t)(now - g_previewMuteUntil) < 0) return;
 
+    const KofOffsets& off = KofGetOffsets();
+
     // Check defender airborne state for air-guard distinction
     float posY = 0.0f;
     if (IsValidPtr((uintptr_t)pAvatar, 0x10)) {
-        uintptr_t pCore = *(const uintptr_t*)((uintptr_t)pAvatar + OFF_AVATAR_CORE);
-        if (IsValidPtr(pCore, 0x130)) {
-            posY = *(const float*)(pCore + OFF_CORE_POS_Y);
+        uintptr_t pCore = *(const uintptr_t*)((uintptr_t)pAvatar + off.offAvatarCore);
+        if (IsValidPtr(pCore, off.offCorePosY + 4u)) {
+            posY = *(const float*)(pCore + off.offCorePosY);
         }
     }
 
@@ -1446,24 +1590,24 @@ void CombatRadarOnCombatEvent(void* pAvatar, unsigned int eventId) {
     BlockCueType btype = BLOCK_CUE_STAND;
     const char* bname = nullptr;
 
-    if (Match(RVA_EVT_GUARD_CRUSH)) {
+    if (Match(off.rvaEvtGuardCrush)) {
         isBlock = true; btype = BLOCK_CUE_GUARDCRUSH; bname = "GUARD_CRUSH";
-    } else if (Match(RVA_EVT_CGUARD_SP) || Match(RVA_EVT_CGUARD_HVY) ||
-               Match(RVA_EVT_CGUARD_LGT) || Match(RVA_EVT_CGUARD_VLGT)) {
+    } else if (Match(off.rvaEvtCguardSp) || Match(off.rvaEvtCguardHvy) ||
+               Match(off.rvaEvtCguardLgt) || Match(off.rvaEvtCguardVlgt)) {
         isBlock = true; btype = BLOCK_CUE_CROUCH; bname = "CROUCH_GUARD";
-    } else if (Match(RVA_EVT_GUARD_SP) || Match(RVA_EVT_GUARD_HVY) ||
-               Match(RVA_EVT_GUARD_LGT) || Match(RVA_EVT_GUARD_VLGT)) {
+    } else if (Match(off.rvaEvtGuardSp) || Match(off.rvaEvtGuardHvy) ||
+               Match(off.rvaEvtGuardLgt) || Match(off.rvaEvtGuardVlgt)) {
         isBlock = true;
         btype = (posY > 12.0f) ? BLOCK_CUE_AIR : BLOCK_CUE_STAND;
         bname = (posY > 12.0f) ? "AIR_GUARD" : "STAND_GUARD";
-    } else if (Match(RVA_EVT_PROJ_GUARD)) {
+    } else if (Match(off.rvaEvtProjGuard)) {
         isBlock = true;
         // Check crouch state via FighterCore stateNo if available
         bool crouching = false;
         if (IsValidPtr((uintptr_t)pAvatar, 0x10)) {
-            uintptr_t pCore = *(const uintptr_t*)((uintptr_t)pAvatar + OFF_AVATAR_CORE);
-            if (IsValidPtr(pCore, 0xB0)) {
-                int32_t st = *(const int32_t*)(pCore + OFF_CORE_STATE_NO);
+            uintptr_t pCore = *(const uintptr_t*)((uintptr_t)pAvatar + off.offAvatarCore);
+            if (IsValidPtr(pCore, off.offCoreStateNo + 4u)) {
+                int32_t st = *(const int32_t*)(pCore + off.offCoreStateNo);
                 crouching = (st == 2 || st == 3 || st == 4);
             }
         }
@@ -1500,26 +1644,26 @@ void CombatRadarOnCombatEvent(void* pAvatar, unsigned int eventId) {
     HitCueType htype = HIT_CUE_GROUND;
     const char* hname = nullptr;
 
-    if (Match(RVA_EVT_THROW_HIT)) {
+    if (Match(off.rvaEvtThrowHit)) {
         // SNK posts THROW_HIT to the attacker's avatar -> flip so it plays on the victim's actual side!
         victimPid = 1 - pid;
         isHit = true; htype = HIT_CUE_THROW; hname = "THROW";
-    } else if (Match(RVA_EVT_STUN)) {
+    } else if (Match(off.rvaEvtStun)) {
         isHit = true; htype = HIT_CUE_STUN; hname = "STUN";
-    } else if (Match(RVA_EVT_DMG_AIR) || Match(RVA_EVT_DMG_AIR_UNTECH) ||
-               Match(RVA_EVT_DMG_FIRE_AIR) || Match(RVA_EVT_DMG_GFIRE_AIR) ||
-               Match(RVA_EVT_DMG_ELEC_AIR)) {
+    } else if (Match(off.rvaEvtDmgAir) || Match(off.rvaEvtDmgAirUntech) ||
+               Match(off.rvaEvtDmgFireAir) || Match(off.rvaEvtDmgGfireAir) ||
+               Match(off.rvaEvtDmgElecAir)) {
         isHit = true; htype = HIT_CUE_AIR; hname = "AIR";
-    } else if (Match(RVA_EVT_AIR_CTR) || Match(RVA_EVT_AIR_CTR_UNTECH)) {
+    } else if (Match(off.rvaEvtAirCtr) || Match(off.rvaEvtAirCtrUntech)) {
         isHit = true; isCounter = true; htype = HIT_CUE_AIR; hname = "AIR_COUNTER";
-    } else if (Match(RVA_EVT_DMG_CROUCH) || Match(RVA_EVT_DMG_FIRE_CROUCH) ||
-               Match(RVA_EVT_DMG_GFIRE_CROUCH) || Match(RVA_EVT_DMG_ELEC_CROUCH) ||
-               Match(RVA_EVT_DMG_HEAD) || Match(RVA_EVT_DMG_FIRE_HEAD) ||
-               Match(RVA_EVT_DMG_GFIRE_HEAD) || Match(RVA_EVT_DMG_ELEC_HEAD) ||
-               Match(RVA_EVT_DMG_BODY) || Match(RVA_EVT_DMG_FIRE_BODY) ||
-               Match(RVA_EVT_DMG_GFIRE_BODY) || Match(RVA_EVT_DMG_ELEC_BODY)) {
+    } else if (Match(off.rvaEvtDmgCrouch) || Match(off.rvaEvtDmgFireCrouch) ||
+               Match(off.rvaEvtDmgGfireCrouch) || Match(off.rvaEvtDmgElecCrouch) ||
+               Match(off.rvaEvtDmgHead) || Match(off.rvaEvtDmgFireHead) ||
+               Match(off.rvaEvtDmgGfireHead) || Match(off.rvaEvtDmgElecHead) ||
+               Match(off.rvaEvtDmgBody) || Match(off.rvaEvtDmgFireBody) ||
+               Match(off.rvaEvtDmgGfireBody) || Match(off.rvaEvtDmgElecBody)) {
         isHit = true; htype = HIT_CUE_GROUND; hname = "GROUND";
-    } else if (Match(RVA_EVT_STAND_CTR) || Match(RVA_EVT_CROUCH_CTR)) {
+    } else if (Match(off.rvaEvtStandCtr) || Match(off.rvaEvtCrouchCtr)) {
         isHit = true; isCounter = true; htype = HIT_CUE_GROUND; hname = "GROUND_COUNTER";
     }
 
@@ -1556,16 +1700,17 @@ void CombatRadarOnMissileUpdate(void* pMissile, void* pCore) {
     if (InterlockedCompareExchange(&g_battleActive, 1, 1) != 1) return;
     if (InterlockedCompareExchange(&g_battlePaused, 1, 1) == 1) return;
 
-    if (!IsValidPtr((uintptr_t)pMissile, 0x34) || !IsValidPtr((uintptr_t)pCore, 0x1D0)) return;
-    uint8_t inactive = *(const uint8_t*)((uintptr_t)pMissile + OFF_MISSILE_INACTIVE);
+    const KofOffsets& off = KofGetOffsets();
+    if (!IsValidPtr((uintptr_t)pMissile, 0x34) || !IsValidPtr((uintptr_t)pCore, off.offCoreFlags + 4u)) return;
+    uint8_t inactive = *(const uint8_t*)((uintptr_t)pMissile + off.offMissileInactive);
     if (inactive != 0) return;
 
     float mx = 0.0f, my = 0.0f;
     if (!ReadFighterWorldPos((uintptr_t)pCore, &mx, &my)) return;
 
-    int32_t ownerPid    = (*(const int32_t*)((uintptr_t)pCore + OFF_CORE_OWNER_PID)) & 1;
-    int32_t missileType = *(const int32_t*)((uintptr_t)pMissile + OFF_MISSILE_TYPE);
-    bool    sticky      = (*(const uint8_t*)((uintptr_t)pMissile + OFF_MISSILE_STICKY)) != 0;
+    int32_t ownerPid    = (*(const int32_t*)((uintptr_t)pCore + off.offCoreOwnerPid)) & 1;
+    int32_t missileType = *(const int32_t*)((uintptr_t)pMissile + off.offMissileType);
+    bool    sticky      = (*(const uint8_t*)((uintptr_t)pMissile + off.offMissileSticky)) != 0;
     DWORD   now         = GetTickCount();
 
     EnterCriticalSection(&g_projCs);
@@ -1578,6 +1723,22 @@ void CombatRadarOnMissileUpdate(void* pMissile, void* pCore) {
         }
         if (!g_projs[i].active && freeSlot < 0) {
             freeSlot = i;
+        }
+    }
+
+    // GGPO Rollback re-simulation (Global Match) can re-instantiate or relocate MissileController
+    // pointers mid-flight: match by same owner + type + proximity to preserve lastPulseMs & avoid spam!
+    if (slot < 0) {
+        for (int i = 0; i < MAX_TRACKED_PROJS; ++i) {
+            if (g_projs[i].active &&
+                g_projs[i].ownerPid == ownerPid &&
+                g_projs[i].missileType == missileType &&
+                (now - g_projs[i].lastSeenMs) <= 220 &&
+                AbsF(g_projs[i].posX - mx) <= 220.0f &&
+                AbsF(g_projs[i].posY - my) <= 140.0f) {
+                slot = i;
+                break;
+            }
         }
     }
 
@@ -1608,12 +1769,12 @@ void CombatRadarOnMissileUpdate(void* pMissile, void* pCore) {
 // ============================================================================
 // Interactive Per-Category Volume & Timbre Controls (F2 / F3 / F4 / F5)
 // ============================================================================
-static constexpr int kNumAudioCategories = 7;
+static constexpr int kNumAudioCategories = 8;
 
 static const char* GetCategoryName(int cat) {
     static const StrId kIds[kNumAudioCategories] = {
         STR_CAT_RADAR, STR_CAT_HEALTH, STR_CAT_POWER, STR_CAT_DRIVE,
-        STR_CAT_PROJECTILES, STR_CAT_BLOCK, STR_CAT_HIT
+        STR_CAT_PROJECTILES, STR_CAT_BLOCK, STR_CAT_HIT, STR_CAT_WALLS
     };
     if (cat < 0 || cat >= kNumAudioCategories) cat = 0;
     return T(kIds[cat]);
@@ -1633,7 +1794,8 @@ static int* GetCategoryVolumePtr(int cat) {
         case 3:  return &g_config.combatDriveVolume;
         case 4:  return &g_config.combatProjectileVolume;
         case 5:  return &g_config.combatBlockVolume;
-        default: return &g_config.combatHitVolume;
+        case 6:  return &g_config.combatHitVolume;
+        default: return &g_config.combatWallVolume;
     }
 }
 

@@ -62,6 +62,28 @@ static SynthVoice       g_voices[kMaxVoices];
 static WAVEHDR          g_headers[kNumBuffers];
 static int16_t          g_pcmBufs[kNumBuffers][kFramesPerBuf * kNumChannels];
 
+struct WallAmbienceState {
+    float targetGain;
+    float targetPan;
+    float targetCloseness;
+    float curGain;
+    float curPan;
+    float curCloseness;
+    float phaseG3a;  // 196.00 Hz (G3 root)
+    float phaseG3b;  // 196.78 Hz (G3 chorus partner)
+    float phaseD4a;  // 293.66 Hz (D4 pure fifth)
+    float phaseD4b;  // 294.62 Hz (D4 chorus partner)
+    float phaseA4;   // 440.00 Hz (A4 luminous 9th — blooms mid-zone)
+    float phaseB4;   // 493.88 Hz (B4 warm major 3rd — blooms closer)
+    float phaseD5;   // 587.33 Hz (D5 crystalline halo — blooms near corner)
+    float phaseG5;   // 783.99 Hz (G5 upper shimmer — blooms at corner edge)
+    float lfo1;      // 0.53 Hz slow organic breath
+    float lfo2;      // 0.83 Hz asymmetric shimmer on 9th/3rd
+    float lfo3;      // 1.27 Hz gentle crystalline swell on upper halo
+};
+
+static WallAmbienceState g_wall = {0};
+
 // ============================================================================
 // Self-contained math helpers (-nostdlib friendly, no CRT math needed)
 // ============================================================================
@@ -288,6 +310,16 @@ static void RenderBuffer(int16_t* outInterleaved, int numFrames) {
                     sample = metal * 0.82f + grit * (0.35f * FastExpNeg(tNorm * 5.0f));
                     break;
                 }
+                case AUDIO_WAVE_SINGING_BOWL: {
+                    // Lush chorused harmonic pad voice for blooming Maj9 wall preview
+                    float lfo = 0.88f + 0.12f * FastSin(tNorm * 9.5f);
+                    float softWin = (tNorm < 0.22f) ? (tNorm / 0.22f) : 1.0f;
+                    sample = (FastSin(ph) * 0.52f
+                            + FastSin(ph * 1.0042f) * 0.28f
+                            + FastSin(ph * 2.0f) * (0.16f * (0.6f + 0.4f * tNorm))
+                            + FastSin(ph * 3.0f) * (0.06f * (1.0f - tNorm * 0.3f))) * lfo * softWin;
+                    break;
+                }
             }
 
             voice.phase += kTwoPi * freq * (1.0f / (float)kSampleRate);
@@ -299,6 +331,87 @@ static void RenderBuffer(int16_t* outInterleaved, int numFrames) {
             mixL[i] += s * voice.gainL;
             mixR[i] += s * voice.gainR;
             voice.sampleIndex++;
+        }
+    }
+
+    // Continuous stage-wall blooming Gmaj9 harmonic pad (smooth per-sample glide, organic chorus & polyrhythmic breath)
+    if (g_wall.curGain > 0.0004f || g_wall.targetGain > 0.0004f) {
+        const float invSr  = 1.0f / (float)kSampleRate;
+        const float dG3a   = kTwoPi * 196.00f * invSr;
+        const float dG3b   = kTwoPi * 196.78f * invSr;
+        const float dD4a   = kTwoPi * 293.66f * invSr;
+        const float dD4b   = kTwoPi * 294.62f * invSr;
+        const float dA4    = kTwoPi * 440.00f * invSr;
+        const float dB4    = kTwoPi * 493.88f * invSr;
+        const float dD5    = kTwoPi * 587.33f * invSr;
+        const float dG5    = kTwoPi * 783.99f * invSr;
+        const float dLfo1  = kTwoPi * 0.53f   * invSr;
+        const float dLfo2  = kTwoPi * 0.83f   * invSr;
+        const float dLfo3  = kTwoPi * 1.27f   * invSr;
+        const float smoothGain = 0.00085f; // ~27ms velvety fade in/out
+        const float smoothMove = 0.0014f;  // ~16ms responsive stereo glide
+
+        for (int i = 0; i < numFrames; ++i) {
+            g_wall.curGain      += (g_wall.targetGain      - g_wall.curGain)      * smoothGain;
+            g_wall.curPan       += (g_wall.targetPan       - g_wall.curPan)       * smoothMove;
+            g_wall.curCloseness += (g_wall.targetCloseness - g_wall.curCloseness) * smoothMove;
+
+            if (g_wall.curGain <= 0.0002f && g_wall.targetGain <= 0.0002f) {
+                g_wall.curGain = 0.0f;
+                break;
+            }
+
+            float cl = ClampF(g_wall.curCloseness, 0.0f, 1.0f);
+
+            // Asymmetric slow breathing so every voice in the Maj9 chord feels alive
+            float b1 = 0.84f + 0.16f * FastSin(g_wall.lfo1);
+            float b2 = 0.72f + 0.28f * FastSin(g_wall.lfo2);
+            float b3 = 0.70f + 0.30f * FastSin(g_wall.lfo3);
+
+            // Smooth progressive bloom curves for upper chord extensions as fighter nears corner
+            float wA4 = ClampF((cl - 0.12f) / 0.88f, 0.0f, 1.0f);
+            float wB4 = ClampF((cl - 0.30f) / 0.70f, 0.0f, 1.0f);
+            float wD5 = ClampF((cl - 0.52f) / 0.48f, 0.0f, 1.0f);
+            float wG5 = ClampF((cl - 0.70f) / 0.30f, 0.0f, 1.0f);
+            wA4 *= wA4;
+            wB4 *= wB4;
+            wD5 *= wD5;
+            wG5 *= wG5;
+
+            // Warm root + fifth core (present from outer wall zone)
+            float core = (FastSin(g_wall.phaseG3a) * 0.34f + FastSin(g_wall.phaseG3b) * 0.22f) * b1
+                       + (FastSin(g_wall.phaseD4a) * 0.22f + FastSin(g_wall.phaseD4b) * 0.16f)
+                         * (0.65f + 0.35f * cl) * (0.88f + 0.12f * FastCos(g_wall.lfo1));
+
+            // Luminous blooming upper extensions (A4 9th, B4 maj3rd, D5 halo, G5 glass shimmer)
+            float bloom = FastSin(g_wall.phaseA4) * (0.20f * wA4 * b2)
+                        + FastSin(g_wall.phaseB4) * (0.17f * wB4 * (1.44f - b2))
+                        + FastSin(g_wall.phaseD5) * (0.14f * wD5 * b3)
+                        + FastSin(g_wall.phaseG5) * (0.09f * wG5 * (1.40f - b3));
+
+            float scale = g_wall.curGain * master;
+            float pCore = ClampF(g_wall.curPan, -1.0f, 1.0f);
+            float angCore = (pCore + 1.0f) * (kPi * 0.25f);
+
+            // Slight stereo shimmer width on the upper bloom while staying anchored to the wall side
+            float spread = 0.12f * cl * FastSin(g_wall.lfo2);
+            float pBloom = ClampF(pCore + spread, -1.0f, 1.0f);
+            float angBloom = (pBloom + 1.0f) * (kPi * 0.25f);
+
+            mixL[i] += (core * FastCos(angCore) + bloom * FastCos(angBloom)) * scale;
+            mixR[i] += (core * FastSin(angCore) + bloom * FastSin(angBloom)) * scale;
+
+            g_wall.phaseG3a += dG3a;  if (g_wall.phaseG3a > kTwoPi) g_wall.phaseG3a -= kTwoPi;
+            g_wall.phaseG3b += dG3b;  if (g_wall.phaseG3b > kTwoPi) g_wall.phaseG3b -= kTwoPi;
+            g_wall.phaseD4a += dD4a;  if (g_wall.phaseD4a > kTwoPi) g_wall.phaseD4a -= kTwoPi;
+            g_wall.phaseD4b += dD4b;  if (g_wall.phaseD4b > kTwoPi) g_wall.phaseD4b -= kTwoPi;
+            g_wall.phaseA4  += dA4;   if (g_wall.phaseA4  > kTwoPi) g_wall.phaseA4  -= kTwoPi;
+            g_wall.phaseB4  += dB4;   if (g_wall.phaseB4  > kTwoPi) g_wall.phaseB4  -= kTwoPi;
+            g_wall.phaseD5  += dD5;   if (g_wall.phaseD5  > kTwoPi) g_wall.phaseD5  -= kTwoPi;
+            g_wall.phaseG5  += dG5;   if (g_wall.phaseG5  > kTwoPi) g_wall.phaseG5  -= kTwoPi;
+            g_wall.lfo1     += dLfo1; if (g_wall.lfo1     > kTwoPi) g_wall.lfo1     -= kTwoPi;
+            g_wall.lfo2     += dLfo2; if (g_wall.lfo2     > kTwoPi) g_wall.lfo2     -= kTwoPi;
+            g_wall.lfo3     += dLfo3; if (g_wall.lfo3     > kTwoPi) g_wall.lfo3     -= kTwoPi;
         }
     }
     LeaveCriticalSection(&g_cs);
@@ -364,6 +477,7 @@ bool AudioSynthInit() {
         g_csInit = true;
     }
     memset(g_voices, 0, sizeof(g_voices));
+    memset(&g_wall, 0, sizeof(g_wall));
 
     g_winmm = LoadLibraryW(L"winmm.dll");
     if (!g_winmm) {
@@ -476,6 +590,25 @@ void AudioSynthStopAll() {
     for (int i = 0; i < kMaxVoices; ++i) {
         g_voices[i].active = false;
     }
+    g_wall.targetGain      = 0.0f;
+    g_wall.targetCloseness = 0.0f;
+    LeaveCriticalSection(&g_cs);
+}
+
+void AudioSynthSetWallAmbience(float gain, float pan, float closeness) {
+    if (!g_csInit || !AudioSynthIsReady()) return;
+    gain      = ClampF(gain, 0.0f, 2.0f);
+    pan       = ClampF(pan, -1.0f, 1.0f);
+    closeness = ClampF(closeness, 0.0f, 1.0f);
+    EnterCriticalSection(&g_cs);
+    // If fading in from silence, snap pan immediately to the new wall side so it doesn't sweep across from the old side
+    if (g_wall.curGain <= 0.001f && gain > 0.001f) {
+        g_wall.curPan       = pan;
+        g_wall.curCloseness = closeness;
+    }
+    g_wall.targetGain      = gain;
+    g_wall.targetPan       = pan;
+    g_wall.targetCloseness = closeness;
     LeaveCriticalSection(&g_cs);
 }
 
@@ -516,6 +649,8 @@ void AudioSynthPlayNote(AudioWaveType wave,
         attackSamples = 440; // ~10ms silky energy swell attack
     } else if (wave == AUDIO_WAVE_HEARTBEAT) {
         attackSamples = 220; // ~5ms warm organic thump attack
+    } else if (wave == AUDIO_WAVE_SINGING_BOWL) {
+        attackSamples = 1760; // ~40ms silky singing-bowl swell
     }
     if (attackSamples > totalSamples / 3) attackSamples = totalSamples / 3;
     if (attackSamples < 1) attackSamples = 1;
@@ -532,6 +667,7 @@ void AudioSynthPlayNote(AudioWaveType wave,
     else if (wave == AUDIO_WAVE_PROJ_WHOOSH)  decayRate = 1.6f;
     else if (wave == AUDIO_WAVE_HIT_IMPACT)   decayRate = 3.8f;
     else if (wave == AUDIO_WAVE_METAL_CLASH)  decayRate = 2.8f;
+    else if (wave == AUDIO_WAVE_SINGING_BOWL) decayRate = 0.85f;
 
     EnterCriticalSection(&g_cs);
     int slot = -1;

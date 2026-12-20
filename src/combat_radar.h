@@ -13,6 +13,9 @@ void CombatRadarSetBattleActive(bool active);
 void CombatRadarSetPaused(bool paused);
 void CombatRadarSetReplayMode(bool replay);
 void CombatRadarOnNewRound();
+bool CombatRadarIsSceneAdvanceLocked();
+// Returns 0 (P1) or 1 (P2) when in an active Online match session (CharSelect/OrderSelect/Battle), or -1 if offline
+int  CombatRadarGetOnlineLocalPid();
 
 // Real-time game-thread callbacks from verified combat engine hooks (P1 & P2)
 void CombatRadarOnCombatEvent(void* pAvatar, unsigned int eventId);

@@ -10,11 +10,11 @@ const LocalePack g_locale_fr = {
     // --- 1. UI, Menus, Hotkeys, Combat Audio, Options, Phase 7 ---
     {
         // Boot & Hotkeys
-        "Mod d'accessibilité KOF 13 version 1.1 chargé. Lecteur : %s.",
-        "Mod d'accessibilité KOF 13 version 1.1 chargé avec avertissement de hooks. Lecteur : %s.",
+        "Mod d'accessibilité KOF 13 version 1.2 chargé. Lecteur : %s.",
+        "Mod d'accessibilité KOF 13 version 1.2 chargé avec avertissement de hooks. Lecteur : %s.",
         "Raccourcis du mod : F1, aide rapide. "
         "F2, changer de catégorie audio de combat ; F3 et F4, baisser ou monter le volume ; F5, aperçu ; Maj plus F5, changer le son du radar. "
-        "F6, lire l'écran actuel ou l'audiodescription. "
+        "F6, lire l'écran actuel ou l'audiodescription ; Maj plus F6, annonces de combat. "
         "F7, basculer la notation des commandes. "
         "F8, descriptions de menu ; Maj plus F8, audiodescription. "
         "F11, répéter le dernier texte. F12, couper la voix.",
@@ -508,7 +508,26 @@ const LocalePack g_locale_fr = {
         " Niveau supérieur atteint !",
         "%d coups, %d dégâts",
         "%d coups",
-        "Aucun record."
+        "Aucun record.",
+        "Murs de l'arène",
+        "Annonces de combat activées",
+        "Annonces de combat désactivées",
+        "Menu masqué. Appuyez sur Retour arrière pour revenir.",
+        "Round %d",
+        "Round final",
+        "Round supplémentaire",
+        "Temps total : %s",
+        "Nouveau record !",
+        "Drive Cancel",
+        "Hyper Drive Cancel",
+        "Super Cancel",
+        "MAX Cancel",
+        "Joueur 2 : Terminé !",
+        "Verrouillé",
+        "Musique, 1 sur 4 : verrouillée",
+        "Réplique de personnage, 3 sur 4 : verrouillée",
+        "Un nouveau challenger arrive ! %s.",
+        "Récompense débloquée ! %s"
     },
 
     // --- 2. Command Formatter — Descriptive (53 rules) ---

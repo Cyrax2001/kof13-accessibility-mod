@@ -1,4 +1,5 @@
 #include "ui_reader.h"
+#include "kof_edition.h"
 #include "kof_hooks.h"
 #include "combat_radar.h"
 #include "audio_desc.h"
@@ -98,6 +99,11 @@ static void ResolveCharacterName(int avatarId, char* out, size_t outSize) {
         TranslateOrFallback("DLC_CHARACTER_NAME03", T(STR_CHAR_MR_KARATE), out, outSize);
         return;
     }
+    if (avatarId == 0x1A) {
+        strncpy(out, "Dark Ash", outSize - 1);
+        out[outSize - 1] = '\0';
+        return;
+    }
     char key[32];
     _snprintf(key, sizeof(key) - 1, "CHARA_NAME_%02x", avatarId);
     key[sizeof(key) - 1] = '\0';
@@ -109,11 +115,6 @@ static void ResolveCharacterName(int avatarId, char* out, size_t outSize) {
             out[outSize - 1] = '\0';
         }
         if (out[0]) return;
-    }
-    if (avatarId == 0x1A) {
-        strncpy(out, "DARK ASH", outSize - 1);
-        out[outSize - 1] = '\0';
-        return;
     }
     _snprintf(out, outSize - 1, T(STR_CHAR_NUM_FMT), avatarId);
     out[outSize - 1] = '\0';
@@ -244,12 +245,19 @@ struct DynamicMenuList {
 // State for all Phase 2 & Phase 3 screens
 // ============================================================================
 static bool g_mainMenuGray[16] = {false};
+static bool g_mainMenuOpen = false;
+static int  g_mainMenuIdx = 0;
+static bool g_mainMenuPendingReannounce = false;
+static DWORD g_mainMenuReannounceTick = 0;
 static bool g_titleAnnounced = false;
+static DWORD g_lastChallengerTick = 0;
 
 // Message box state (overlap_contents.lua)
 static bool g_msgBoxOpen = false;
 static int  g_msgBoxCursor = -1;
 static bool g_msgBoxIsExitConfirm = false;
+static char g_lastMsgBoxText[896] = {0};
+static char g_errWinBuf[768] = {0};
 
 // Dynamic menus
 static DynamicMenuList g_customMenu;
@@ -292,11 +300,16 @@ static char  g_trnTitles[2][10][128];
 static char  g_trnValues[2][10][128];
 static bool  g_trnLocked[2][10];
 static bool  g_trnOpen = false;
+static bool  g_trnMenuHidden = false;
+static DWORD g_trnCloseTick = 0;
 static bool  g_trnReturnRoom = false;
 static int   g_trnCursor = -1;
 static int   g_trnPage = 0;
 static char  g_trnPendingPagePrefix[64] = {0};
 static DWORD g_trnPendingPageTick = 0;
+static bool  g_btnOptOpen = false;
+static bool  g_tutorialDialogOpen = false;
+static char  g_lastStageBanner[128] = {0};
 
 // Practice ScoreBoard (Attack Data) & Combo Readout state (2+ hits)
 static bool  g_inPracticeMode        = false;
@@ -338,6 +351,47 @@ static int   g_trialCurrentStep = 0;
 static int   g_trialLevel = 0;
 static bool  g_trialMenuOpen = false;
 static int   g_trialMenuCursor = 0;
+static bool  g_trialNeedSpeakOnAdd = false;
+static bool  g_trialPendingSpeak = false;
+static DWORD g_trialPendingTick = 0;
+
+static bool AnyCombatOverlayOpen() {
+    return g_trnOpen || g_trnMenuHidden || g_cmdOpen || g_overlapMenu.open ||
+           g_customMenu.open || g_tutorialDialogOpen || g_trialMenuOpen ||
+           g_msgBoxOpen || g_btnOptOpen;
+}
+
+static void SpeakBattleBanner(const char* text, bool interrupt, DWORD dedupMs = 800) {
+    if (!text || !text[0]) return;
+    static char  s_lastBanner[192] = {0};
+    static DWORD s_lastBannerTick  = 0;
+    DWORD now = GetTickCount();
+    if (strcmp(s_lastBanner, text) == 0 && (now - s_lastBannerTick) < dedupMs) {
+        return;
+    }
+    strncpy(s_lastBanner, text, sizeof(s_lastBanner) - 1);
+    s_lastBanner[sizeof(s_lastBanner) - 1] = '\0';
+    s_lastBannerTick = now;
+
+    LogEvent("BANNER", "%s (enabled=%d)", text, g_config.battleAnnouncements ? 1 : 0);
+    if (!g_config.battleAnnouncements) return;
+    SpeechSpeakUtf8(text, interrupt);
+}
+
+static void FormatTimeAttackMs(int totalMs, char* out, size_t outSize) {
+    if (!out || outSize == 0) return;
+    if (totalMs < 0) totalMs = 0;
+    int cs   = (totalMs / 10) % 100;
+    int secs = (totalMs / 1000) % 60;
+    int mins = (totalMs / 60000) % 60;
+    int hrs  = (totalMs / 3600000);
+    if (hrs > 0) {
+        _snprintf(out, outSize - 1, "%d:%02d:%02d.%02d", hrs, mins, secs, cs);
+    } else {
+        _snprintf(out, outSize - 1, "%d:%02d.%02d", mins, secs, cs);
+    }
+    out[outSize - 1] = '\0';
+}
 
 // Versus / Arcade post-match screen (user_win.lua)
 static DynamicMenuList g_uwMenu;
@@ -363,6 +417,7 @@ static int   g_galCurIdx       = 0;
 static char  g_galSoundBank[64] = {0};
 static int   g_galSoundRow     = 0;
 static int   g_galSoundVal[4]  = {1, 1, 1, 1};
+static char  g_galSoundCharCode[16] = {0};
 static DWORD g_galSoundRowTick = 0;
 
 // WMV movie subtitle deduplication table (supports simultaneous on-screen captions like story_03)
@@ -430,17 +485,37 @@ static char  g_p2TeamNames[3][96];
 static int   g_p1TeamCount = 0;
 static int   g_p2TeamCount = 0;
 static int   g_charaLastPid = -1;
+static int   g_charaLastSpokenId[2] = {-999, -999};
+static bool  g_charaInColorSelect[2] = {false, false};
+static DWORD g_charaLastDecideTick[2] = {0, 0};
+static int   g_charaLastDecideId[2] = {-999, -999};
+static DWORD g_charaLastColorStartTick[2] = {0, 0};
+static bool  g_charaIntroPending = false;
+static bool  g_charaInputReady[2] = {false, false};
+static DWORD g_charaP1ReadyTick = 0;
 static DWORD g_charaFinishTick[2] = {0, 0};
 static int   g_orderDecidedCount[2] = {0, 0};
+static int   g_orderLocalPid = 0;
 static DWORD g_orderLastAllTick = 0;
+static int   g_orderTeamCount = 0;
+static bool  g_orderPromptPending = false;
+static char  g_orderPendingPrompt[512] = {0};
+static DWORD g_orderStartTick = 0;
 
 void UiReaderReset() {
     EnsureStoryCs();
     memset(g_mainMenuGray, 0, sizeof(g_mainMenuGray));
+    g_mainMenuOpen = false;
+    g_mainMenuIdx = 0;
+    g_mainMenuPendingReannounce = false;
+    g_mainMenuReannounceTick = 0;
     g_titleAnnounced = false;
+    g_lastChallengerTick = 0;
     g_msgBoxOpen = false;
     g_msgBoxCursor = -1;
     g_msgBoxIsExitConfirm = false;
+    g_lastMsgBoxText[0] = '\0';
+    g_errWinBuf[0] = '\0';
     g_customMenu.Clear();
     g_overlapMenu.Clear();
     g_gameOpt.Reset(nullptr);
@@ -473,6 +548,7 @@ void UiReaderReset() {
     g_lastBattleMissionFmt[0] = '\0'; g_lastBattleMissionTick = 0;
     g_trialStepCount = 0; g_trialCurrentStep = 0; g_trialLevel = 0;
     g_trialMenuOpen = false; g_trialMenuCursor = 0;
+    g_trialNeedSpeakOnAdd = false; g_trialPendingSpeak = false; g_trialPendingTick = 0;
     g_uwMenu.Clear();
     g_uwWins[0] = 0; g_uwWins[1] = 0;
     g_uwLosses[0] = 0; g_uwLosses[1] = 0;
@@ -502,32 +578,57 @@ void UiReaderReset() {
     memset(g_p2TeamNames, 0, sizeof(g_p2TeamNames));
     g_p1TeamCount = 0; g_p2TeamCount = 0;
     g_charaLastPid = -1;
+    g_charaIntroPending = false;
+    g_charaInputReady[0] = false; g_charaInputReady[1] = false;
+    g_charaP1ReadyTick = 0;
     g_charaFinishTick[0] = 0; g_charaFinishTick[1] = 0;
     g_orderDecidedCount[0] = 0; g_orderDecidedCount[1] = 0;
     g_orderLastAllTick = 0;
+    g_orderTeamCount = 0;
+    g_orderPromptPending = false;
+    g_orderPendingPrompt[0] = '\0';
+    g_orderStartTick = 0;
 }
 
 // ============================================================================
 // Main Menu (main_menu.lua)
 // ============================================================================
 static void SpeakMainMenuItem(int idx, bool includeHeader) {
-    static const char* const TITLE_KEYS[13] = {
+    static const char* const TITLE_KEYS_SE[13] = {
         "MAINMENU_01", "MAINMENU_02", "MAINMENU_03", "MAINMENU_04",
         "MAINMENU_05", "MAINMENU_06", "MAINMENU_07", "MAINMENU_08",
         "MAINMENU_09", "MAINMENU_10", "MAINMENU_11", "UZA_OPTION",
         "MAINMENU_13"
     };
-    static const char* const DESC_KEYS[13] = {
+    static const char* const DESC_KEYS_SE[13] = {
         "T_MESSAGE01", "T_MESSAGE02", "T_MESSAGE03", "T_MESSAGE04",
         "T_MESSAGE05", "T_MESSAGE06", "T_MESSAGE07", "T_MESSAGE08",
         "T_MESSAGE09", "T_MESSAGE10", "T_MESSAGE11", "T_MESSAGE12",
         "T_MESSAGE13"
     };
+    // Global Match main_menu.gfx skips MAINMENU_12 (console DLC Store):
+    // idx 11 = MAINMENU_13 (Options), idx 12 = MAINMENU_14 (Exit Game)
+    static const char* const TITLE_KEYS_GM[13] = {
+        "MAINMENU_01", "MAINMENU_02", "MAINMENU_03", "MAINMENU_04",
+        "MAINMENU_05", "MAINMENU_06", "MAINMENU_07", "MAINMENU_08",
+        "MAINMENU_09", "MAINMENU_10", "MAINMENU_11", "MAINMENU_13",
+        "MAINMENU_14"
+    };
+    static const char* const DESC_KEYS_GM[13] = {
+        "T_MESSAGE01", "T_MESSAGE02", "T_MESSAGE03", "T_MESSAGE04",
+        "T_MESSAGE05", "T_MESSAGE06", "T_MESSAGE07", "T_MESSAGE08",
+        "T_MESSAGE09", "T_MESSAGE10", "T_MESSAGE11", "T_MESSAGE13",
+        "T_MESSAGE14"
+    };
 
     if (idx < 0 || idx >= 13) return;
+    const bool isGM = KofIsGlobalMatch();
+    const char* titleKey = isGM ? TITLE_KEYS_GM[idx] : TITLE_KEYS_SE[idx];
+    const char* descKey  = isGM ? DESC_KEYS_GM[idx]  : DESC_KEYS_SE[idx];
+
     char title[128], desc[384], msg[640];
-    TranslateOrFallback(TITLE_KEYS[idx], TITLE_KEYS[idx], title, sizeof(title));
-    TranslateOrFallback(DESC_KEYS[idx], "", desc, sizeof(desc));
+    TranslateOrFallback(titleKey, titleKey, title, sizeof(title));
+    TranslateOrFallback(descKey, "", desc, sizeof(desc));
 
     size_t pos = 0;
     msg[0] = '\0';
@@ -540,15 +641,54 @@ static void SpeakMainMenuItem(int idx, bool includeHeader) {
     SpeechSpeakUtf8(msg, true);
 }
 
+static void AnnounceNewChallenger() {
+    DWORD now = GetTickCount();
+    if (g_lastChallengerTick != 0 && (now - g_lastChallengerTick) < 4000) {
+        return;
+    }
+    g_lastChallengerTick = now;
+    g_mainMenuOpen = false;
+    g_mainMenuPendingReannounce = false;
+    CombatRadarSetBattleActive(false);
+    LogSetScene("challenger");
+
+    // Check if GameData already holds a known Arcade Special Challenger (Billy / Saiki / Dark Ash)
+    int oppIds[3] = { -1, -1, -1 };
+    int oppCnt = 0;
+    if (KofReadPlayerTeamCharacters(1, oppIds, &oppCnt) && oppCnt == 1 &&
+        (oppIds[0] == 0x1F || oppIds[0] == 0x25 || oppIds[0] == 0x19 || oppIds[0] == 0x1A)) {
+        char cname[128] = {0};
+        ResolveCharacterName(oppIds[0], cname, sizeof(cname));
+        if (cname[0]) {
+            char msg[256];
+            _snprintf(msg, sizeof(msg) - 1, T(STR_NEW_CHALLENGER_NAMED_FMT), cname);
+            msg[sizeof(msg) - 1] = '\0';
+            SpeechSpeakUtf8(msg, true);
+            return;
+        }
+    }
+    SpeechSpeakUtf8(T(STR_NEW_CHALLENGER), true);
+}
+
 static void HandleMainMenu(const char* eventName, const GFxValue* pArgs, uint32_t numArgs) {
     if (strcmp(eventName, "eventOpenMainMenu") == 0) {
         CombatRadarSetReplayMode(false);
-        SpeakMainMenuItem(ArgInt(pArgs, numArgs, 0, 0), true);
+        g_mainMenuOpen = true;
+        g_mainMenuIdx = ArgInt(pArgs, numArgs, 0, 0);
+        g_mainMenuPendingReannounce = false;
+        SpeakMainMenuItem(g_mainMenuIdx, true);
     } else if (strcmp(eventName, "eventItemSelect") == 0) {
-        SpeakMainMenuItem(ArgInt(pArgs, numArgs, 0, -1), false);
+        g_mainMenuOpen = true;
+        int idx = ArgInt(pArgs, numArgs, 0, -1);
+        if (idx >= 0) g_mainMenuIdx = idx;
+        g_mainMenuPendingReannounce = false;
+        SpeakMainMenuItem(idx, false);
     } else if (strcmp(eventName, "eventMainMenuItemGrayOut") == 0) {
         int idx = ArgInt(pArgs, numArgs, 0, -1);
         if (idx >= 0 && idx < 16) g_mainMenuGray[idx] = ArgBool(pArgs, numArgs, 1, false);
+    } else if (strcmp(eventName, "eventMenuClose") == 0 || strcmp(eventName, "exitScene") == 0) {
+        g_mainMenuOpen = false;
+        g_mainMenuPendingReannounce = false;
     }
 }
 
@@ -570,24 +710,90 @@ static void HandleOverlapContents(const char* eventName, const GFxValue* pArgs, 
         return;
     }
 
-    if (strcmp(eventName, "ErrMessageBox") == 0 || strcmp(eventName, "MessageBox") == 0) {
+    if (strcmp(eventName, "clearErrorWindowItems") == 0) {
+        g_errWinBuf[0] = '\0';
+        return;
+    }
+
+    if (strcmp(eventName, "pushErrorWindowItems") == 0) {
+        const char* rawItem = ArgStr(pArgs, numArgs, 0);
+        if (rawItem && rawItem[0]) {
+            char resolved[384];
+            ResolveAndFormat(rawItem, resolved, sizeof(resolved));
+            if (resolved[0]) {
+                size_t curLen = strlen(g_errWinBuf);
+                if (curLen > 0 && curLen + 2 < sizeof(g_errWinBuf)) {
+                    g_errWinBuf[curLen++] = ' ';
+                    g_errWinBuf[curLen] = '\0';
+                }
+                if (curLen + 1 < sizeof(g_errWinBuf)) {
+                    _snprintf(g_errWinBuf + curLen, sizeof(g_errWinBuf) - curLen - 1, "%s", resolved);
+                    g_errWinBuf[sizeof(g_errWinBuf) - 1] = '\0';
+                }
+            }
+        }
+        return;
+    }
+
+    if (strcmp(eventName, "ErrMessageBox") == 0 || strcmp(eventName, "MessageBox") == 0 ||
+        strcmp(eventName, "openDialog") == 0 || strcmp(eventName, "openNonTitleDialog") == 0) {
+        CombatRadarSetPaused(true);
+        g_trnCloseTick = 0;
+        g_mainMenuPendingReannounce = false;
         const char* rawKey = ArgStr(pArgs, numArgs, 0);
         int boxType = ArgInt(pArgs, numArgs, 1, 0);
         g_msgBoxOpen = true;
-        g_msgBoxIsExitConfirm = (strstr(rawKey, "WARNING_MESSAGE01_ST") != nullptr);
+        g_msgBoxIsExitConfirm = (rawKey && strstr(rawKey, "WARNING_MESSAGE01_ST") != nullptr);
         if (g_msgBoxCursor < 0) g_msgBoxCursor = (boxType > 0) ? 1 : 0;
 
-        char text[768], out[896];
-        ResolveAndFormat(rawKey, text, sizeof(text));
+        char text[768] = {0};
+        if (rawKey && rawKey[0]) {
+            ResolveAndFormat(rawKey, text, sizeof(text));
+        }
+        if (!text[0] && g_errWinBuf[0]) {
+            strncpy(text, g_errWinBuf, sizeof(text) - 1);
+            text[sizeof(text) - 1] = '\0';
+        }
         if (text[0]) {
+            bool isReward = (rawKey && strstr(rawKey, "UNLOCK_MESSAGE") != nullptr);
+            char body[832];
+            if (isReward) {
+                _snprintf(body, sizeof(body) - 1, T(STR_REWARD_UNLOCKED_FMT), text);
+            } else {
+                strncpy(body, text, sizeof(body) - 1);
+            }
+            body[sizeof(body) - 1] = '\0';
+
+            char out[896];
             if (boxType > 0) {
                 char btn[64];
                 if (g_msgBoxCursor == 0) TranslateOrFallback("UZA_OK", T(STR_OK_FB), btn, sizeof(btn));
                 else                     TranslateOrFallback("UZA_CANCEL", T(STR_CANCEL_FB), btn, sizeof(btn));
-                _snprintf(out, sizeof(out) - 1, "%s %s", text, btn);
-                SpeechSpeakUtf8(out, true);
+                _snprintf(out, sizeof(out) - 1, "%s %s", body, btn);
             } else {
-                SpeechSpeakUtf8(text, true);
+                strncpy(out, body, sizeof(out) - 1);
+            }
+            out[sizeof(out) - 1] = '\0';
+            strncpy(g_lastMsgBoxText, out, sizeof(g_lastMsgBoxText) - 1);
+            g_lastMsgBoxText[sizeof(g_lastMsgBoxText) - 1] = '\0';
+            SpeechSpeakUtf8(out, true);
+        }
+        return;
+    }
+
+    if (strcmp(eventName, "ErrMessageBox_setText") == 0) {
+        const char* rawTxt = ArgStr(pArgs, numArgs, 0);
+        if (rawTxt && rawTxt[0]) {
+            char resolved[768];
+            ResolveAndFormat(rawTxt, resolved, sizeof(resolved));
+            if (resolved[0]) {
+                // Avoid spamming per-second countdown updates when the leading text is unchanged
+                bool samePrefix = (g_lastMsgBoxText[0] != '\0' && strncmp(g_lastMsgBoxText, resolved, 24) == 0);
+                strncpy(g_lastMsgBoxText, resolved, sizeof(g_lastMsgBoxText) - 1);
+                g_lastMsgBoxText[sizeof(g_lastMsgBoxText) - 1] = '\0';
+                if (!samePrefix) {
+                    SpeechSpeakUtf8(resolved, true);
+                }
             }
         }
         return;
@@ -596,6 +802,8 @@ static void HandleOverlapContents(const char* eventName, const GFxValue* pArgs, 
     if (strcmp(eventName, "DecisionMessageBoxCursor") == 0) {
         int idx = ArgInt(pArgs, numArgs, 0, -1);
         if (g_msgBoxIsExitConfirm && idx == 0) {
+            g_mainMenuOpen = false;
+            g_mainMenuPendingReannounce = false;
             LogInfo("Game exit confirmed by user; flushing session summary.");
             LogShutdownOnProcessExit();
         }
@@ -616,10 +824,22 @@ static void HandleOverlapContents(const char* eventName, const GFxValue* pArgs, 
         return;
     }
 
-    if (strcmp(eventName, "CloseMessageBox") == 0) {
+    if (strcmp(eventName, "CloseMessageBox") == 0 || strcmp(eventName, "closeMessageWindow") == 0) {
+        bool wasOpen = g_msgBoxOpen;
         g_msgBoxOpen = false;
         g_msgBoxCursor = -1;
         g_msgBoxIsExitConfirm = false;
+        g_lastMsgBoxText[0] = '\0';
+        g_errWinBuf[0] = '\0';
+        if (!AnyCombatOverlayOpen()) {
+            CombatRadarSetPaused(false);
+        }
+        // If a reward/unlock popup closed while returning to Main Menu, schedule a 180ms re-announce
+        // so chained unlock popups don't overlap and Main Menu is cleanly spoken once all rewards close!
+        if (wasOpen && g_mainMenuOpen) {
+            g_mainMenuPendingReannounce = true;
+            g_mainMenuReannounceTick = GetTickCount();
+        }
         return;
     }
 
@@ -679,6 +899,8 @@ static void HandleOverlapContents(const char* eventName, const GFxValue* pArgs, 
     if (strcmp(eventName, "OpenCustomMenuWindow") == 0 ||
         strcmp(eventName, "OpenCustomMenuWindowFromTeamRegist") == 0) {
         CombatRadarSetPaused(true);
+        g_btnOptOpen = false;
+        g_trnMenuHidden = false;
         g_overlapMenu.open = true;
         char header[192] = {0};
         int initIdx = 0;
@@ -704,7 +926,8 @@ static void HandleOverlapContents(const char* eventName, const GFxValue* pArgs, 
 
     if (strcmp(eventName, "CloseCustomMenuWindow") == 0) {
         g_overlapMenu.Clear();
-        if (!g_trnOpen && !g_cmdOpen) {
+        if (!AnyCombatOverlayOpen()) {
+            LogSetScene(g_inPracticeMode ? "practice" : "battle");
             CombatRadarSetPaused(false);
         }
         return;
@@ -767,6 +990,9 @@ static void HandleCustomMenu(const char* eventName, const GFxValue* pArgs, uint3
 
     if (strcmp(eventName, "eventCustomMenuClose") == 0) {
         g_customMenu.Clear();
+        if (!AnyCombatOverlayOpen()) {
+            CombatRadarSetPaused(false);
+        }
     }
 }
 
@@ -854,12 +1080,20 @@ static void HandleOptionScreens(const char* nodeName, const char* eventName,
         return;
     }
 
-    // 2. Sound Options (option_soundoption.lua — 1..7)
+    // 2. Sound Options (option_soundoption.lua — SE: 1..7, GM: 1..6 without Voice Chat)
     if (strstr(nodeName, "option_soundoption")) {
-        static const char* const KEYS[7] = {
+        static const char* const KEYS_SE[7] = {
             "UZA_BGM_VOLUME", "UZA_AMBIENCE_VOLUME", "UZA_VOICE_VOLUME",
             "UZA_SE_VOLUME", "UZA_VOICE_CHAT_VOLUME", "UZA_BATTLE_BGM_SETTING", "UZA_DEFAULT"
         };
+        static const char* const KEYS_GM[6] = {
+            "UZA_BGM_VOLUME", "UZA_AMBIENCE_VOLUME", "UZA_VOICE_VOLUME",
+            "UZA_SE_VOLUME", "UZA_BATTLE_BGM_SETTING", "UZA_DEFAULT"
+        };
+        const bool isGM = KofIsGlobalMatch();
+        const int total = isGM ? 6 : 7;
+        const int bgmSettingIdx = isGM ? 5 : 6;
+        const int lastVolIdx    = isGM ? 4 : 5;
         if (strcmp(eventName, "eventOpenMenu") == 0) {
             g_soundOpt.Reset(T(STR_OPT_SOUND));
             return;
@@ -868,35 +1102,42 @@ static void HandleOptionScreens(const char* nodeName, const char* eventName,
             if (!IsOptionFocusedCall(pArgs, numArgs)) return;
             int idx1 = ArgInt(pArgs, numArgs, 0, -1);
             int val  = ArgInt(pArgs, numArgs, 1, -1);
-            if (idx1 < 1 || idx1 > 7) return;
+            if (idx1 < 1 || idx1 > total) return;
 
             char valStr[96] = {0};
-            if (idx1 >= 1 && idx1 <= 5 && val >= 0) {
+            if (idx1 >= 1 && idx1 <= lastVolIdx && val >= 0) {
                 int pct = (val <= 20) ? (val * 5) : val;
                 _snprintf(valStr, sizeof(valStr) - 1, T(STR_PCT_FMT), pct);
-            } else if (idx1 == 6) {
+            } else if (idx1 == bgmSettingIdx) {
                 TranslateOrFallback(val == 0 ? "UZA_TYPE_A" : "UZA_TYPE_B",
                                     val == 0 ? T(STR_TYPE_A_FB) : T(STR_TYPE_B_FB), valStr, sizeof(valStr));
             }
-            SpeakTrackedOption(g_soundOpt, idx1, 7, KEYS[idx1 - 1], val, valStr);
+            const char* key = isGM ? KEYS_GM[idx1 - 1] : KEYS_SE[idx1 - 1];
+            SpeakTrackedOption(g_soundOpt, idx1, total, key, val, valStr);
         } else if (strcmp(eventName, "SetDefault") == 0 ||
-                   (strcmp(eventName, "eventCursouAction") == 0 && ArgInt(pArgs, numArgs, 0, -1) == 7)) {
+                   (strcmp(eventName, "eventCursouAction") == 0 && ArgInt(pArgs, numArgs, 0, -1) == total)) {
             SpeechSpeakUtf8(T(STR_DEFAULTS_RESTORED), true);
         }
         return;
     }
 
-    // 3. Game Options (option_gameoption.lua — 1..4)
+    // 3. Game Options (option_gameoption.lua — SE: 1..4, GM: 1..6 with Input Delay Frame & Type)
     if (strstr(nodeName, "option_gameoption")) {
-        static const char* const KEYS[4] = { "UZA_CPU_LEVEL", "UZA_ROUND", "UZA_PLAY_TIME", "UZA_DEFAULT" };
+        static const char* const KEYS_SE[4] = { "UZA_CPU_LEVEL", "UZA_ROUND", "UZA_PLAY_TIME", "UZA_DEFAULT" };
+        static const char* const KEYS_GM[6] = {
+            "UZA_CPU_LEVEL", "UZA_ROUND", "UZA_PLAY_TIME",
+            "UZA_INPUT_DELAY_FRAME", "UZA_INPUT_DELAY_TYPE", "UZA_DEFAULT"
+        };
         static const char* const CPU_KEYS[5] = { "UZA_VERY_EASY", "UZA_EASY", "UZA_NORMAL", "UZA_HARD", "UZA_VERY_HARD" };
+        const bool isGM = KofIsGlobalMatch();
+        const int total = isGM ? 6 : 4;
         if (strcmp(eventName, "eventOpenMenu") == 0) {
             g_gameOpt.Reset(T(STR_OPT_GAME));
             if (ArgIsNum(pArgs, numArgs, 0)) {
                 int v0 = ArgInt(pArgs, numArgs, 0, 2);
                 char valStr[96] = {0};
                 if (v0 >= 0 && v0 < 5) TranslateOrFallback(CPU_KEYS[v0], CPU_KEYS[v0], valStr, sizeof(valStr));
-                SpeakTrackedOption(g_gameOpt, 1, 4, KEYS[0], v0, valStr);
+                SpeakTrackedOption(g_gameOpt, 1, total, KEYS_SE[0], v0, valStr);
             }
             return;
         }
@@ -904,7 +1145,7 @@ static void HandleOptionScreens(const char* nodeName, const char* eventName,
             if (!IsOptionFocusedCall(pArgs, numArgs)) return;
             int idx1 = ArgInt(pArgs, numArgs, 0, -1);
             int val  = ArgInt(pArgs, numArgs, 1, -1);
-            if (idx1 < 1 || idx1 > 4) return;
+            if (idx1 < 1 || idx1 > total) return;
 
             char valStr[96] = {0};
             if (idx1 == 1 && val >= 0 && val < 5) {
@@ -918,31 +1159,48 @@ static void HandleOptionScreens(const char* nodeName, const char* eventName,
                 else if (val == 1) _snprintf(valStr, sizeof(valStr) - 1, "%s", T(STR_SEC_99));
                 else if (val == 2) _snprintf(valStr, sizeof(valStr) - 1, "%s", T(STR_INFINITE));
                 else _snprintf(valStr, sizeof(valStr) - 1, "%d", val);
+            } else if (isGM && idx1 == 4 && val >= 0) {
+                _snprintf(valStr, sizeof(valStr) - 1, "%d", val);
+            } else if (isGM && idx1 == 5 && val >= 0) {
+                TranslateOrFallback(val == 0 ? "KEY_FIXI_DELAY_INPUT" : "KEY_FLUC_DELAY_INPUT",
+                                    val == 0 ? T(STR_FIXED_FB) : T(STR_VARIABLE_FB), valStr, sizeof(valStr));
             }
-            SpeakTrackedOption(g_gameOpt, idx1, 4, KEYS[idx1 - 1], val, valStr);
-        } else if (strcmp(eventName, "eventCursouAction") == 0 && ArgInt(pArgs, numArgs, 0, -1) == 4) {
+            const char* key = isGM ? KEYS_GM[idx1 - 1] : KEYS_SE[idx1 - 1];
+            SpeakTrackedOption(g_gameOpt, idx1, total, key, val, valStr);
+        } else if (strcmp(eventName, "eventCursouAction") == 0 && ArgInt(pArgs, numArgs, 0, -1) == total) {
             SpeechSpeakUtf8(T(STR_DEFAULTS_RESTORED), true);
         }
         return;
     }
 
-    // 4. Graphics Options (option_graphicsoption.lua — 1..5)
+    // 4. Graphics Options (option_graphicsoption.lua — SE: 1..5, GM: 1..4 without Frame Rate + 4K resolution!)
     if (strstr(nodeName, "option_graphicsoption")) {
-        static const char* const KEYS[5] = {
+        static const char* const KEYS_SE[5] = {
             "UZA_FRAME_RATE", "UZA_BG_RENDER", "UZA_DISPLAY_MODE", "UZA_RESOLUTION", "UZA_DEFAULT"
         };
-        static const char* const RESOLUTIONS[11] = {
-            "Auto", "640 x 360", "854 x 480", "960 x 540", "1024 x 576",
-            "1280 x 720", "1366 x 768", "1600 x 900", "1920 x 1080", "2048 x 1152", "2560 x 1440"
+        static const char* const KEYS_GM[4] = {
+            "UZA_BG_RENDER", "UZA_DISPLAY_MODE", "UZA_RESOLUTION", "UZA_DEFAULT"
         };
+        static const char* const RESOLUTIONS[12] = {
+            "Auto", "640 x 360", "854 x 480", "960 x 540", "1024 x 576",
+            "1280 x 720", "1366 x 768", "1600 x 900", "1920 x 1080", "2048 x 1152", "2560 x 1440", "3840 x 2160"
+        };
+        const bool isGM = KofIsGlobalMatch();
+        const int total = isGM ? 4 : 5;
         if (strcmp(eventName, "eventOpenMenu") == 0) {
             g_gfxOpt.Reset(T(STR_OPT_GFX));
             if (ArgIsNum(pArgs, numArgs, 0)) {
                 int v0 = ArgInt(pArgs, numArgs, 0, 0);
                 char valStr[96] = {0};
-                TranslateOrFallback(v0 == 0 ? "UZA_FIXED" : "UZA_VARIABLE",
-                                    v0 == 0 ? T(STR_FIXED_FB) : T(STR_VARIABLE_FB), valStr, sizeof(valStr));
-                SpeakTrackedOption(g_gfxOpt, 1, 5, KEYS[0], v0, valStr);
+                if (isGM) {
+                    TranslateOrFallback(v0 == 0 ? "UZA_STATIC" : "UZA_DYNAMIC",
+                                        v0 == 0 ? T(STR_STATIC_FB) : T(STR_DYNAMIC_FB), valStr, sizeof(valStr));
+                    SpeakTrackedOption(g_gfxOpt, 1, total, KEYS_GM[0], v0, valStr);
+                } else {
+                    TranslateOrFallback(v0 == 0 ? "UZA_FIXED" : "UZA_VARIABLE",
+                                        v0 == 0 ? T(STR_FIXED_FB) : T(STR_VARIABLE_FB), valStr, sizeof(valStr));
+                    SpeakTrackedOption(g_gfxOpt, 1, total, KEYS_SE[0], v0, valStr);
+                }
             }
             return;
         }
@@ -950,24 +1208,27 @@ static void HandleOptionScreens(const char* nodeName, const char* eventName,
             if (!IsOptionFocusedCall(pArgs, numArgs)) return;
             int idx1 = ArgInt(pArgs, numArgs, 0, -1);
             int val  = ArgInt(pArgs, numArgs, 1, -1);
-            if (idx1 < 1 || idx1 > 5) return;
+            if (idx1 < 1 || idx1 > total) return;
 
+            // Normalize GM's 1..4 indices to canonical SE item kind: 1=FrameRate, 2=BG, 3=Display, 4=Resolution, 5=Default
+            int kind = isGM ? (idx1 + 1) : idx1;
             char valStr[96] = {0};
-            if (idx1 == 1 && val >= 0) {
+            if (kind == 1 && val >= 0) {
                 TranslateOrFallback(val == 0 ? "UZA_FIXED" : "UZA_VARIABLE",
                                     val == 0 ? T(STR_FIXED_FB) : T(STR_VARIABLE_FB), valStr, sizeof(valStr));
-            } else if (idx1 == 2 && val >= 0) {
+            } else if (kind == 2 && val >= 0) {
                 TranslateOrFallback(val == 0 ? "UZA_STATIC" : "UZA_DYNAMIC",
                                     val == 0 ? T(STR_STATIC_FB) : T(STR_DYNAMIC_FB), valStr, sizeof(valStr));
-            } else if (idx1 == 3 && val >= 0) {
+            } else if (kind == 3 && val >= 0) {
                 static const char* const DM[3] = { "UZA_WINDOWED", "UZA_WINFULLSCREEN", "UZA_FULLSCREEN" };
                 if (val < 3) TranslateOrFallback(DM[val], DM[val], valStr, sizeof(valStr));
-            } else if (idx1 == 4 && val >= 0 && val < 11) {
+            } else if (kind == 4 && val >= 0 && val < 12) {
                 if (val == 0) TranslateOrFallback("UZA_AUTO", T(STR_AUTO_FB), valStr, sizeof(valStr));
                 else strncpy(valStr, RESOLUTIONS[val], sizeof(valStr) - 1);
             }
-            SpeakTrackedOption(g_gfxOpt, idx1, 5, KEYS[idx1 - 1], val, valStr);
-        } else if (strcmp(eventName, "eventCursouAction") == 0 && ArgInt(pArgs, numArgs, 0, -1) == 5) {
+            const char* key = isGM ? KEYS_GM[idx1 - 1] : KEYS_SE[idx1 - 1];
+            SpeakTrackedOption(g_gfxOpt, idx1, total, key, val, valStr);
+        } else if (strcmp(eventName, "eventCursouAction") == 0 && ArgInt(pArgs, numArgs, 0, -1) == total) {
             SpeechSpeakUtf8(T(STR_DEFAULTS_RESTORED), true);
         }
         return;
@@ -1054,6 +1315,10 @@ static void HandleOptionScreens(const char* nodeName, const char* eventName,
         };
 
         if (strcmp(eventName, "eventOpenButtonOptionMenu") == 0) {
+            CombatRadarSetPaused(true);
+            g_trnCloseTick = 0;
+            g_trnMenuHidden = false;
+            g_btnOptOpen = true;
             memset(g_btnDevice, 0, sizeof(g_btnDevice));
             memset(g_btnKeys, 0, sizeof(g_btnKeys));
             g_btnCursor[0] = 0; g_btnCursor[1] = 0;
@@ -1270,6 +1535,8 @@ static void HandleCommandList(const char* eventName, const GFxValue* pArgs, uint
         }
     } else if (strcmp(eventName, "eventCommandListOpen") == 0) {
         CombatRadarSetPaused(true);
+        g_trnCloseTick = 0;
+        g_trnMenuHidden = false;
         LogSetScene("command_list");
         memset(g_cmdPageCursor, 0, sizeof(g_cmdPageCursor));
         g_cmdPage = ArgInt(pArgs, numArgs, 0, 0);
@@ -1291,7 +1558,7 @@ static void HandleCommandList(const char* eventName, const GFxValue* pArgs, uint
         memset(g_cmdPageCursor, 0, sizeof(g_cmdPageCursor));
         g_cmdPage = 0;
         LogSetScene(g_trnOpen ? "practice_menu" : "battle");
-        if (!g_trnOpen && !g_overlapMenu.open) {
+        if (!AnyCombatOverlayOpen()) {
             CombatRadarSetPaused(false);
         }
     } else if (strcmp(eventName, "eventCommandListRollDown") == 0) {
@@ -1404,6 +1671,9 @@ static void HandlePracticeMenu(const char* eventName, const GFxValue* pArgs, uin
         CombatRadarSetPaused(true);
         LogSetScene("practice_menu");
         g_inPracticeMode = true;
+        g_btnOptOpen = false;
+        g_trnMenuHidden = false;
+        g_trnCloseTick = 0;
         g_trnOpen = true;
         g_trnPage = ArgInt(pArgs, numArgs, 0, 0);
         if (g_trnPage < 0 || g_trnPage > 1) g_trnPage = 0;
@@ -1421,9 +1691,17 @@ static void HandlePracticeMenu(const char* eventName, const GFxValue* pArgs, uin
         g_trnPendingPagePrefix[0] = '\0';
         g_trnPendingPageTick = 0;
         LeaveCriticalSection(&g_storyCs);
+        g_trnMenuHidden = false;
+        // Arm a 400ms post-close check in UiReaderTick():
+        //   - Normal resume clears SceneAdvanceLock (0x7F498C) -> 0 within ~200ms
+        //   - Backspace (SELECT) hide leaves SceneAdvanceLock == 1 indefinitely!
+        // Meanwhile CombatRadarTick() stays 100% silent whenever SceneAdvanceLock != 0.
+        g_trnCloseTick = isRestart ? 0 : GetTickCount();
         LogSetScene("practice");
         if (isRestart) CombatRadarOnNewRound();
-        CombatRadarSetPaused(false);
+        if (!AnyCombatOverlayOpen()) {
+            CombatRadarSetPaused(false);
+        }
     } else if (strcmp(eventName, "eventItemSelect") == 0 || strcmp(eventName, "eventTrainingMenuSelectItem") == 0) {
         int row = ArgInt(pArgs, numArgs, 0, -1);
         if (row >= 0 && row <= 13) {
@@ -1479,8 +1757,23 @@ static void SpeakTrialCombo(const char* prefix, bool interrupt) {
 
 static void HandleTutorialMissionAndTrials(const char* nodeName, const char* eventName,
                                            const GFxValue* pArgs, uint32_t numArgs) {
+    if (strcmp(eventName, "eventOpenInfomationWindow") == 0) {
+        LogSetScene("tutorial");
+        g_tutorialDialogOpen = true;
+        CombatRadarSetPaused(true);
+        return;
+    }
+    if (strcmp(eventName, "eventCloseInfomationWindow") == 0) {
+        g_tutorialDialogOpen = false;
+        if (!AnyCombatOverlayOpen()) {
+            CombatRadarSetPaused(false);
+        }
+        return;
+    }
     if (strcmp(eventName, "eventPrintMessageForInfomationWindow") == 0) {
         LogSetScene("tutorial");
+        g_tutorialDialogOpen = true;
+        CombatRadarSetPaused(true);
         for (uint32_t i = 0; i < numArgs; i++) {
             if (ArgIsStr(pArgs, numArgs, i)) {
                 char text[768];
@@ -1499,11 +1792,10 @@ static void HandleTutorialMissionAndTrials(const char* nodeName, const char* eve
                 g_activeMissionRaw[sizeof(g_activeMissionRaw) - 1] = '\0';
                 g_missionActive = true;
 
-                char fmt[640], buf[768];
+                char fmt[640];
                 ResolveAndFormat(raw, fmt, sizeof(fmt));
                 if (fmt[0]) {
-                    _snprintf(buf, sizeof(buf) - 1, T(STR_MISSION_OBJ_FMT), fmt);
-                    SpeechSpeakUtf8(buf, true);
+                    SpeechSpeakUtf8(fmt, true);
                 }
                 return;
             }
@@ -1515,8 +1807,24 @@ static void HandleTutorialMissionAndTrials(const char* nodeName, const char* eve
         return;
     }
 
-    if (strcmp(eventName, "eventPlayer1MissionCompleteAnimation") == 0) {
-        SpeechSpeakUtf8(T(STR_MISSION_CLEARED), false);
+    if (strcmp(eventName, "eventPlayer1MissionCompleteAnimation") == 0 ||
+        strcmp(eventName, "eventPlayer1MissionClearAnimation") == 0 ||
+        strcmp(eventName, "eventPrintMissionComplete") == 0) {
+        static DWORD lastP1ClearTick = 0;
+        DWORD now = GetTickCount();
+        if (lastP1ClearTick == 0 || (now - lastP1ClearTick) >= 600) {
+            lastP1ClearTick = now;
+            SpeechSpeakUtf8(T(STR_MISSION_CLEARED), false);
+        }
+        return;
+    }
+    if (strcmp(eventName, "eventPlayer2MissionCompleteAnimation") == 0) {
+        static DWORD lastP2ClearTick = 0;
+        DWORD now = GetTickCount();
+        if (lastP2ClearTick == 0 || (now - lastP2ClearTick) >= 600) {
+            lastP2ClearTick = now;
+            SpeechSpeakUtf8(T(STR_P2_MISSION_CLEARED), false);
+        }
         return;
     }
     if (strcmp(eventName, "eventPlayer1MissionStartAnimation") == 0 ||
@@ -1527,7 +1835,12 @@ static void HandleTutorialMissionAndTrials(const char* nodeName, const char* eve
     if (ContainsNoCase(nodeName, "trial_menu")) {
         LogSetScene("trial_menu");
         if (strcmp(eventName, "eventMenuOpen") == 0) {
+            CombatRadarSetPaused(true);
             g_trialMenuOpen = true;
+            g_trialLevel = 0;
+            g_trialStepCount = 0;
+            g_trialNeedSpeakOnAdd = false;
+            g_trialPendingSpeak = false;
             int charId = ArgInt(pArgs, numArgs, 0, -1);
             int trialNum = (g_trialMenuCursor >= 0) ? (g_trialMenuCursor + 1) : 1;
             char buf[224];
@@ -1552,6 +1865,9 @@ static void HandleTutorialMissionAndTrials(const char* nodeName, const char* eve
             }
         } else if (strcmp(eventName, "eventItemDecision") == 0 || strcmp(eventName, "eventMenuClose") == 0) {
             g_trialMenuOpen = false;
+            if (!AnyCombatOverlayOpen()) {
+                CombatRadarSetPaused(false);
+            }
         }
         return;
     }
@@ -1564,26 +1880,40 @@ static void HandleTutorialMissionAndTrials(const char* nodeName, const char* eve
             g_p1ComboActive = false;
             g_p1ComboHits = 0;
             g_p1ComboLastDmg = 0;
+            int prevLevel = g_trialLevel;
             g_trialLevel = ArgInt(pArgs, numArgs, 0, 1);
             g_trialCurrentStep = 0;
-            char hdr[96];
-            _snprintf(hdr, sizeof(hdr) - 1, T(STR_TRIAL_LEVEL_FMT), g_trialLevel);
-            hdr[sizeof(hdr) - 1] = '\0';
-            SpeakTrialCombo(hdr, true);
+            // KOF XIII fires eventSetTrialLevel BEFORE ResetTrialList (eventClearTrialEvent + eventAddTrialEvent)
+            // when advancing from Trial N to Trial N+1. Wait for new steps when advancing from a previous trial;
+            // on the very first trial (prevLevel == 0), also allow speaking if steps were already populated!
+            g_trialNeedSpeakOnAdd = true;
+            if (prevLevel == 0 && g_trialStepCount > 0) {
+                g_trialPendingSpeak = true;
+                g_trialPendingTick = GetTickCount();
+            } else {
+                g_trialPendingSpeak = false;
+            }
         } else if (strcmp(eventName, "eventClearTrialEvent") == 0) {
             g_trialStepCount = 0; g_trialCurrentStep = 0;
+            g_trialPendingSpeak = false;
         } else if (strcmp(eventName, "eventAddTrialEvent") == 0) {
             if (g_trialStepCount < MAX_TRIAL_STEPS) {
                 for (uint32_t i = 0; i < numArgs; i++) {
                     if (ArgIsStr(pArgs, numArgs, i)) {
                         KofResolveText(ArgStr(pArgs, numArgs, i), g_trialSteps[g_trialStepCount], sizeof(g_trialSteps[0]));
                         g_trialStepCount++;
+                        if (g_trialNeedSpeakOnAdd) {
+                            g_trialPendingSpeak = true;
+                            g_trialPendingTick = GetTickCount();
+                        }
                         break;
                     }
                 }
             }
         } else if (strcmp(eventName, "eventOpenTrialCommandWindow") == 0) {
             g_trialCurrentStep = 0;
+            g_trialPendingSpeak = false;
+            g_trialNeedSpeakOnAdd = false;
             SpeakTrialCombo(nullptr, true);
         } else if (strcmp(eventName, "eventNextTrialEvent") == 0) {
             g_trialCurrentStep++;
@@ -1813,14 +2143,27 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
         memset(g_p1TeamNames, 0, sizeof(g_p1TeamNames));
         memset(g_p2TeamNames, 0, sizeof(g_p2TeamNames));
         g_charaLastPid = -1;
+        g_charaLastSpokenId[0] = -999; g_charaLastSpokenId[1] = -999;
+        g_charaInColorSelect[0] = false; g_charaInColorSelect[1] = false;
+        g_charaLastDecideTick[0] = 0; g_charaLastDecideTick[1] = 0;
+        g_charaLastDecideId[0] = -999; g_charaLastDecideId[1] = -999;
+        g_charaLastColorStartTick[0] = 0; g_charaLastColorStartTick[1] = 0;
+        g_charaIntroPending = true;
+        g_charaInputReady[0] = false; g_charaInputReady[1] = false;
+        g_charaP1ReadyTick = 0;
         g_charaFinishTick[0] = 0; g_charaFinishTick[1] = 0;
         g_stageCount = 0; g_stageCursor = -1;
         AudioDescCancelStageSelect();
-        char msg[256];
-        TranslateOrFallback("CHARACTER_SELECT_MESSAGE_01", T(STR_CHAR_SELECT_FB), msg, sizeof(msg));
-        SpeechSpeakUtf8(msg, true);
+        // Do NOT speak the intro prompt yet: MemberSelectScene locks input for 81 frames
+        // and TeamOrganize locks input for another 68 frames (~2.48s total). We announce the
+        // prompt together with the starting fighter once AvatarSelectThread unlocks controls.
     } else if (strcmp(eventName, "eventExitMemberSelectScene") == 0) {
         g_charaLastPid = -1;
+        g_charaLastSpokenId[0] = -999; g_charaLastSpokenId[1] = -999;
+        g_charaInColorSelect[0] = false; g_charaInColorSelect[1] = false;
+        g_charaIntroPending = false;
+        g_charaInputReady[0] = false; g_charaInputReady[1] = false;
+        g_charaP1ReadyTick = 0;
         AudioDescCancelCharSelect();
     } else if (strcmp(eventName, "eventCharacterSelectModeStart") == 0) {
         int pid = ArgInt(pArgs, numArgs, 0, 0);
@@ -1834,19 +2177,79 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
             strncpy(dst, name, 95);
             dst[95] = '\0';
         }
-        if (pid != g_charaLastPid && name[0]) {
+
+        // Verified in script/main.lua:
+        // - TeamOrganize pre-animation call passes 3 args: (pid, avatarId, bool isMemberMax)
+        //   while controls remain locked for 68 frames (~1.13s: YieldFrame 27 + 25 + 16).
+        // - AvatarSelectThread passes 2 args: (pid, avatarId) on the exact frame controls unlock!
+        bool isPreAnim = (numArgs >= 3 && ArgIsBool(pArgs, numArgs, 2));
+        if (isPreAnim) {
+            g_charaInputReady[pid] = false;
+            return;
+        }
+
+        g_charaInColorSelect[pid] = false;
+        bool wasReady = g_charaInputReady[pid];
+        g_charaInputReady[pid] = true;
+
+        // In Online matches, ignore the remote opponent's cursor/mode transitions so they never interrupt us
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) {
+            return;
+        }
+
+        if ((!wasReady || pid != g_charaLastPid || charId != g_charaLastSpokenId[pid]) && name[0]) {
             g_charaLastPid = pid;
-            char buf[192];
-            if (pid == 1) _snprintf(buf, sizeof(buf) - 1, T(STR_P2_COLON_FMT), name);
-            else          _snprintf(buf, sizeof(buf) - 1, "%s", name);
-            SpeechSpeakUtf8(buf, pid == 1);
+            g_charaLastSpokenId[pid] = charId;
+            DWORD now = GetTickCount();
+            char buf[320];
+            if (g_charaIntroPending && (pid == 0 || onlineLocalPid == pid)) {
+                g_charaIntroPending = false;
+                g_charaP1ReadyTick = now;
+                char intro[192];
+                TranslateOrFallback("CHARACTER_SELECT_MESSAGE_01", T(STR_CHAR_SELECT_FB), intro, sizeof(intro));
+                if (pid == 1) {
+                    char p2tag[160];
+                    _snprintf(p2tag, sizeof(p2tag) - 1, T(STR_P2_COLON_FMT), name);
+                    p2tag[sizeof(p2tag) - 1] = '\0';
+                    _snprintf(buf, sizeof(buf) - 1, "%s. %s", intro, p2tag);
+                } else {
+                    _snprintf(buf, sizeof(buf) - 1, "%s. %s", intro, name);
+                }
+                buf[sizeof(buf) - 1] = '\0';
+                SpeechSpeakUtf8(buf, true);
+            } else if (pid == 1 && onlineLocalPid < 0) {
+                g_charaIntroPending = false;
+                bool interrupt = (g_charaP1ReadyTick == 0 || (now - g_charaP1ReadyTick) > 250);
+                _snprintf(buf, sizeof(buf) - 1, T(STR_P2_COLON_FMT), name);
+                buf[sizeof(buf) - 1] = '\0';
+                SpeechSpeakUtf8(buf, interrupt);
+            } else {
+                g_charaIntroPending = false;
+                _snprintf(buf, sizeof(buf) - 1, "%s", name);
+                buf[sizeof(buf) - 1] = '\0';
+                SpeechSpeakUtf8(buf, true);
+            }
             AudioDescOnCharSelectCursor(charId);
         }
     } else if (strcmp(eventName, "eventCharacterCursorMove") == 0) {
         int pid = ArgInt(pArgs, numArgs, 0, 0);
         int charId = ArgInt(pArgs, numArgs, 1, -1);
         if (pid < 0 || pid > 1) pid = 0;
+
+        // Online: ignore remote opponent's scrolling cursor completely
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) {
+            return;
+        }
+        // Ignore rollback/sync cursor echoes while inside Color Select or when staying on the same fighter
+        if (g_charaInColorSelect[pid]) return;
+        if (charId == g_charaLastSpokenId[pid]) return;
+
+        g_charaInputReady[pid] = true;
+        g_charaIntroPending = false;
         g_charaLastPid = pid;
+        g_charaLastSpokenId[pid] = charId;
 
         char name[128];
         ResolveCharacterName(charId, name, sizeof(name));
@@ -1855,8 +2258,9 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
             strncpy(dst, name, 95);
             dst[95] = '\0';
             char buf[160];
-            if (pid == 1) _snprintf(buf, sizeof(buf) - 1, T(STR_P2_COLON_FMT), name);
-            else          _snprintf(buf, sizeof(buf) - 1, "%s", name);
+            if (pid == 1 && onlineLocalPid < 0) _snprintf(buf, sizeof(buf) - 1, T(STR_P2_COLON_FMT), name);
+            else                                _snprintf(buf, sizeof(buf) - 1, "%s", name);
+            buf[sizeof(buf) - 1] = '\0';
             SpeechSpeakUtf8(buf, true);
             AudioDescOnCharSelectCursor(charId);
         } else {
@@ -1884,6 +2288,7 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
                 }
             }
         } else {
+            int onlineLocalPid = CombatRadarGetOnlineLocalPid();
             for (uint32_t i = 0; i < numArgs; i++) {
                 if (ArgIsStr(pArgs, numArgs, i)) {
                     char name[128];
@@ -1892,7 +2297,9 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
                         char* dst = (pid == 1) ? g_lastCharaNameP2 : g_lastCharaNameP1;
                         strncpy(dst, name, 95);
                         dst[95] = '\0';
-                        SpeechSpeakUtf8(name, true);
+                        if (onlineLocalPid < 0 || pid == onlineLocalPid) {
+                            SpeechSpeakUtf8(name, true);
+                        }
                         break;
                     }
                 }
@@ -1902,6 +2309,7 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
                strcmp(eventName, "eventPlayer1CursorDecision") == 0 ||
                strcmp(eventName, "eventPlayer2CursorDecision") == 0) {
         bool isP2 = (strcmp(eventName, "eventPlayer2CursorDecision") == 0) || (ArgInt(pArgs, numArgs, 0, 0) == 1);
+        int pid = isP2 ? 1 : 0;
         int charId = ArgIsNum(pArgs, numArgs, 1) ? ArgInt(pArgs, numArgs, 1, -1) : -99;
         char resolved[128] = {0};
         if (charId != -99) {
@@ -1912,22 +2320,48 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
                 dst[95] = '\0';
             }
         }
-        const char* nm = resolved[0] ? resolved : (isP2 ? g_lastCharaNameP2 : g_lastCharaNameP1);
         int slot = ArgIsNum(pArgs, numArgs, 2) ? ArgInt(pArgs, numArgs, 2, 0) : (isP2 ? g_p2TeamCount : g_p1TeamCount);
         int& cnt = isP2 ? g_p2TeamCount : g_p1TeamCount;
         cnt = slot + 1;
 
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) {
+            return;
+        }
+        // Deduplicate GGPO rollback/network triple-fires within 450ms for the same fighter
+        DWORD now = GetTickCount();
+        if (charId == g_charaLastDecideId[pid] && (now - g_charaLastDecideTick[pid]) < 450) {
+            return;
+        }
+        g_charaLastDecideId[pid]   = charId;
+        g_charaLastDecideTick[pid] = now;
+        g_charaInColorSelect[pid]  = true;
+
+        const char* nm = resolved[0] ? resolved : (isP2 ? g_lastCharaNameP2 : g_lastCharaNameP1);
         char buf[192];
         if (nm[0]) _snprintf(buf, sizeof(buf) - 1, T(STR_CHAR_SELECTED_FMT), nm);
         else       _snprintf(buf, sizeof(buf) - 1, T(STR_CHAR_NUM_SELECTED_FMT), cnt);
         AudioDescCancelCharSelect();
         SpeechSpeakUtf8(buf, true);
     } else if (strcmp(eventName, "eventColorSelectModeStart") == 0) {
+        int pid = ArgInt(pArgs, numArgs, 0, 0);
+        if (pid < 0 || pid > 1) pid = 0;
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
+        g_charaInColorSelect[pid] = true;
+        DWORD now = GetTickCount();
+        if ((now - g_charaLastColorStartTick[pid]) < 450) return;
+        g_charaLastColorStartTick[pid] = now;
         AudioDescCancelCharSelect();
         SpeechSpeakUtf8(T(STR_COLOR_SELECT), false);
     } else if (strcmp(eventName, "eventColorPanelMove") == 0 ||
                strcmp(eventName, "eventPlayer1ColorPositionChange") == 0 ||
                strcmp(eventName, "eventPlayer2ColorPositionChange") == 0) {
+        int pid = (strcmp(eventName, "eventPlayer2ColorPositionChange") == 0) ? 1 :
+                  ((strcmp(eventName, "eventPlayer1ColorPositionChange") == 0) ? 0 : (numArgs > 1 ? ArgInt(pArgs, numArgs, 0, 0) : 0));
+        if (pid < 0 || pid > 1) pid = 0;
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
         int colIdx = ArgInt(pArgs, numArgs, numArgs > 1 ? 1 : 0, 0);
         char buf[64];
         _snprintf(buf, sizeof(buf) - 1, T(STR_COLOR_NUM_FMT), colIdx + 1);
@@ -1935,21 +2369,36 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
     } else if (strcmp(eventName, "eventColorSelectDecision") == 0 ||
                strcmp(eventName, "eventPlayer1ColorDecision") == 0 ||
                strcmp(eventName, "eventPlayer2ColorDecision") == 0) {
+        int pid = (strcmp(eventName, "eventPlayer2ColorDecision") == 0) ? 1 :
+                  ((strcmp(eventName, "eventPlayer1ColorDecision") == 0) ? 0 : ArgInt(pArgs, numArgs, 0, 0));
+        if (pid < 0 || pid > 1) pid = 0;
+        g_charaInColorSelect[pid] = false;
+        g_charaLastSpokenId[pid]  = -999; // Allow next slot's starting fighter to announce cleanly
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
         SpeechSpeakUtf8(T(STR_COLOR_CONFIRMED), true);
     } else if (strcmp(eventName, "eventColorSelectCancel") == 0) {
         int pid = ArgInt(pArgs, numArgs, 0, 0);
+        if (pid < 0 || pid > 1) pid = 0;
+        g_charaInColorSelect[pid] = false;
+        g_charaLastSpokenId[pid]  = -999;
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
         const char* nm = (pid == 1) ? g_lastCharaNameP2 : g_lastCharaNameP1;
         char buf[160];
         if (nm[0]) _snprintf(buf, sizeof(buf) - 1, T(STR_CANCELLED_CHAR_FMT), nm);
         else       _snprintf(buf, sizeof(buf) - 1, "%s", T(STR_CANCELLED));
         SpeechSpeakUtf8(buf, true);
     } else if (strcmp(eventName, "eventHandicapModeStart") == 0) {
-        AudioDescCancelCharSelect();
         int pid = ArgInt(pArgs, numArgs, 0, 0);
+        if (pid < 0 || pid > 1) pid = 0;
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
+        AudioDescCancelCharSelect();
         int initIdx = ArgInt(pArgs, numArgs, 1, 2);
         const char* hname = GetHandicapName(initIdx);
         char buf[192];
-        if (pid == 1) {
+        if (pid == 1 && onlineLocalPid < 0) {
             if (hname) _snprintf(buf, sizeof(buf) - 1, T(STR_HANDY_START_P2_FMT), hname);
             else       _snprintf(buf, sizeof(buf) - 1, "%s", T(STR_HANDY_START_P2_NO_VAL));
         } else {
@@ -1959,6 +2408,9 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
         buf[sizeof(buf) - 1] = '\0';
         SpeechSpeakUtf8(buf, true);
     } else if (strcmp(eventName, "eventHandicapCursorMove") == 0) {
+        int pid = numArgs > 1 ? ArgInt(pArgs, numArgs, 0, 0) : 0;
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
         int idx = ArgInt(pArgs, numArgs, numArgs > 1 ? 1 : 0, -1);
         const char* hname = GetHandicapName(idx);
         if (hname) {
@@ -1970,6 +2422,9 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
             SpeechSpeakUtf8(txt, true);
         }
     } else if (strcmp(eventName, "eventHandicapDecision") == 0) {
+        int pid = numArgs > 1 ? ArgInt(pArgs, numArgs, 0, 0) : 0;
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
         int idx = ArgInt(pArgs, numArgs, numArgs > 1 ? 1 : 0, -1);
         const char* hname = GetHandicapName(idx);
         char buf[160];
@@ -1978,8 +2433,15 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
         buf[sizeof(buf) - 1] = '\0';
         SpeechSpeakUtf8(buf, true);
     } else if (strcmp(eventName, "eventRegistTeamModeStart") == 0) {
+        int pid = numArgs >= 1 ? ArgInt(pArgs, numArgs, 0, 0) : 0;
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
+        g_charaIntroPending = false;
         SpeechSpeakUtf8(T(STR_REGIST_TEAM_START), true);
     } else if (strcmp(eventName, "eventRegistTeamCursorMove") == 0) {
+        int pid = numArgs > 1 ? ArgInt(pArgs, numArgs, 0, 0) : 0;
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
         int idx = ArgInt(pArgs, numArgs, numArgs > 1 ? 1 : 0, 0);
         char buf[64];
         _snprintf(buf, sizeof(buf) - 1, T(STR_TEAM_NUM_FMT), idx + 1);
@@ -1997,6 +2459,14 @@ static void HandleCharacterSelect(const char* eventName, const GFxValue* pArgs, 
     }
 }
 
+static void FlushOrderSelectPrompt() {
+    if (g_orderPromptPending && g_orderPendingPrompt[0]) {
+        g_orderPromptPending = false;
+        SpeechSpeakUtf8(g_orderPendingPrompt, true);
+        g_orderPendingPrompt[0] = '\0';
+    }
+}
+
 static void HandleOrderAndStageSelect(const char* nodeName, const char* eventName,
                                       const GFxValue* pArgs, uint32_t numArgs) {
     if (strcmp(eventName, "eventStartOrderSelectScene") == 0) {
@@ -2005,12 +2475,21 @@ static void HandleOrderAndStageSelect(const char* nodeName, const char* eventNam
         g_stageCount = 0; g_stageCursor = -1;
         g_orderDecidedCount[0] = 0;
         g_orderDecidedCount[1] = 0;
+        g_orderTeamCount = 0;
+        g_orderPromptPending = false;
+        g_orderPendingPrompt[0] = '\0';
 
-        // Read the authoritative P1 roster directly from GameData (works in Story, fixed teams,
-        // rematches, Arcade, Versus, and Online — not only after individual Character Select!).
+        // Identify the local player's side (0 = P1/Offline/Online Host, 1 = Online Guest P2!)
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        g_orderLocalPid = (onlineLocalPid >= 0) ? onlineLocalPid : 0;
+        char (*myTeam)[96] = (g_orderLocalPid == 1) ? g_p2TeamNames : g_p1TeamNames;
+
+        // Read the authoritative local player's roster directly from GameData (works in Story, fixed teams,
+        // rematches, Arcade, Versus, and Online as both Host P1 and Guest P2!).
         int teamIds[3] = {-1, -1, -1};
         int teamCnt = 0;
-        if (KofReadPlayerTeamCharacters(0, teamIds, &teamCnt)) {
+        if (KofReadPlayerTeamCharacters(g_orderLocalPid, teamIds, &teamCnt)) {
+            g_orderTeamCount = teamCnt;
             if (teamCnt <= 1) {
                 // 1v1 / Practice single-fighter mode: KOF XIII auto-skips order select immediately
                 return;
@@ -2021,40 +2500,45 @@ static void HandleOrderAndStageSelect(const char* nodeName, const char* eventNam
                         char cname[128];
                         ResolveCharacterName(teamIds[s], cname, sizeof(cname));
                         if (cname[0]) {
-                            strncpy(g_p1TeamNames[s], cname, sizeof(g_p1TeamNames[0]) - 1);
-                            g_p1TeamNames[s][sizeof(g_p1TeamNames[0]) - 1] = '\0';
+                            strncpy(myTeam[s], cname, 95);
+                            myTeam[s][95] = '\0';
                         }
                     }
                 }
             }
         }
 
-        char hdr[128], msg[512];
+        // Defer speaking until FadeIn(30) + stage preload finish and announce_select_order fires
+        // (with a 1500ms fallback in UiReaderTick), so the prompt aligns with unlocked controls.
+        char hdr[128];
         TranslateOrFallback("ORDER_SELECT_MESSAGE_01", T(STR_ORDER_HDR_FB), hdr, sizeof(hdr));
-        if (g_p1TeamNames[0][0] && g_p1TeamNames[1][0] && g_p1TeamNames[2][0]) {
-            _snprintf(msg, sizeof(msg) - 1, T(STR_ORDER_PROMPT_NAMES),
-                      hdr, g_p1TeamNames[0], g_p1TeamNames[1], g_p1TeamNames[2]);
+        if (myTeam[0][0] && myTeam[1][0] && myTeam[2][0]) {
+            _snprintf(g_orderPendingPrompt, sizeof(g_orderPendingPrompt) - 1, T(STR_ORDER_PROMPT_NAMES),
+                      hdr, myTeam[0], myTeam[1], myTeam[2]);
         } else {
-            _snprintf(msg, sizeof(msg) - 1, T(STR_ORDER_PROMPT_GENERIC), hdr);
+            _snprintf(g_orderPendingPrompt, sizeof(g_orderPendingPrompt) - 1, T(STR_ORDER_PROMPT_GENERIC), hdr);
         }
-        msg[sizeof(msg) - 1] = '\0';
-        SpeechSpeakUtf8(msg, true);
+        g_orderPendingPrompt[sizeof(g_orderPendingPrompt) - 1] = '\0';
+        g_orderPromptPending = true;
+        g_orderStartTick = GetTickCount();
     } else if (strcmp(eventName, "eventLoadStageSelect") == 0) {
         g_stageCount = 0;
         g_stageCursor = -1;
         AudioDescCancelStageSelect();
     } else if (strcmp(eventName, "eventOrderDecide") == 0) {
         int pid = ArgInt(pArgs, numArgs, 0, 0);
-        if (pid == 0) {
+        if (pid == g_orderLocalPid) {
+            g_orderPromptPending = false;
+            char (*myTeam)[96] = (g_orderLocalPid == 1) ? g_p2TeamNames : g_p1TeamNames;
             static const char* const ORDER_KEYS[3] = { "UZA_1ST_MEMBER", "UZA_2ND_MEMBER", "UZA_3RD_MEMBER" };
-            int slot = g_orderDecidedCount[0]++;
+            int slot = g_orderDecidedCount[g_orderLocalPid]++;
             char txt[128];
             if (slot >= 0 && slot < 3) TranslateOrFallback(ORDER_KEYS[slot], T(STR_ORDER_ASSIGNED_FB), txt, sizeof(txt));
             else _snprintf(txt, sizeof(txt) - 1, T(STR_ORDER_CONFIRMED_FMT), slot + 1);
             int pickedIdx = (numArgs >= 2 && ArgIsNum(pArgs, numArgs, 1)) ? ArgInt(pArgs, numArgs, 1, -1) : -1;
-            if (pickedIdx >= 0 && pickedIdx < 3 && g_p1TeamNames[pickedIdx][0]) {
+            if (pickedIdx >= 0 && pickedIdx < 3 && myTeam[pickedIdx][0]) {
                 char named[224];
-                _snprintf(named, sizeof(named) - 1, "%s: %s", txt, g_p1TeamNames[pickedIdx]);
+                _snprintf(named, sizeof(named) - 1, "%s: %s", txt, myTeam[pickedIdx]);
                 named[sizeof(named) - 1] = '\0';
                 SpeechSpeakUtf8(named, true);
             } else {
@@ -2062,12 +2546,16 @@ static void HandleOrderAndStageSelect(const char* nodeName, const char* eventNam
             }
         }
     } else if (strcmp(eventName, "eventOrderFix") == 0) {
+        g_orderPromptPending = false;
+        if (g_orderTeamCount == 1) return; // 1v1 Practice/Single skipped order select
         DWORD now = GetTickCount();
         if (now - g_orderLastAllTick > 1000) {
             g_orderLastAllTick = now;
             SpeechSpeakUtf8(T(STR_ORDER_COMPLETE), false);
         }
     } else if (strcmp(eventName, "eventOrderDecideAll") == 0) {
+        g_orderPromptPending = false;
+        if (g_orderTeamCount == 1) return; // 1v1 Practice/Single skipped order select
         int pid = ArgInt(pArgs, numArgs, 0, 0);
         if (pid == 0) {
             DWORD now = GetTickCount();
@@ -2077,6 +2565,7 @@ static void HandleOrderAndStageSelect(const char* nodeName, const char* eventNam
             }
         }
     } else if (strcmp(eventName, "eventAddStageNo") == 0) {
+        g_orderPromptPending = false;
         if (g_stageCount < MAX_STAGES) {
             const char* s = ArgStr(pArgs, numArgs, 0);
             int stageId = 255;
@@ -2170,7 +2659,7 @@ static void HandleContinue(const char* eventName, const GFxValue* pArgs, uint32_
         SpeechSpeakUtf8(T(STR_CONFIRMED), true);
     } else if (strcmp(eventName, "eventStartGameOverScene") == 0) {
         LogSetScene("game_over");
-        SpeechSpeakUtf8(T(STR_GAME_OVER), true);
+        SpeakBattleBanner(T(STR_GAME_OVER), true);
     }
 }
 
@@ -2248,6 +2737,41 @@ static void HandleUserWin(const char* eventName, const GFxValue* pArgs, uint32_t
         }
         buf[sizeof(buf) - 1] = '\0';
         SpeechSpeakUtf8(buf, true);
+    } else if (strcmp(eventName, "eventBattleResultPutTimeAttackScore") == 0) {
+        // Verified in user_win.gfx: arg[0]=score(ms), arg[1]=isAnimation(bool), arg[2]=isNewRecord(bool)
+        int ms = ArgInt(pArgs, numArgs, 0, 0);
+        bool isNewRec = ArgBool(pArgs, numArgs, 2, false);
+        char timeStr[64], msg[224];
+        FormatTimeAttackMs(ms, timeStr, sizeof(timeStr));
+        _snprintf(msg, sizeof(msg) - 1, T(STR_TIME_ATTACK_TIME_FMT), timeStr);
+        msg[sizeof(msg) - 1] = '\0';
+        if (isNewRec) {
+            size_t len = strlen(msg);
+            if (len + 4 < sizeof(msg)) {
+                _snprintf(msg + len, sizeof(msg) - len - 1, " %s", T(STR_NEW_RECORD));
+                msg[sizeof(msg) - 1] = '\0';
+            }
+        }
+        strncpy(g_winResultDetail, msg, sizeof(g_winResultDetail) - 1);
+        g_winResultDetail[sizeof(g_winResultDetail) - 1] = '\0';
+        SpeechSpeakUtf8(msg, false);
+    } else if (strcmp(eventName, "eventBattleResultPutSurvivalScore") == 0) {
+        // Verified in user_win.gfx: arg[0]=score(wins), arg[1]=isAnimation(bool), arg[2]=isNewRecord(bool)
+        int wins = ArgInt(pArgs, numArgs, 0, 0);
+        bool isNewRec = ArgBool(pArgs, numArgs, 2, false);
+        char msg[224];
+        _snprintf(msg, sizeof(msg) - 1, T(STR_P7_SURV_WINS_FMT), wins);
+        msg[sizeof(msg) - 1] = '\0';
+        if (isNewRec) {
+            size_t len = strlen(msg);
+            if (len + 4 < sizeof(msg)) {
+                _snprintf(msg + len, sizeof(msg) - len - 1, " %s", T(STR_NEW_RECORD));
+                msg[sizeof(msg) - 1] = '\0';
+            }
+        }
+        strncpy(g_winResultDetail, msg, sizeof(g_winResultDetail) - 1);
+        g_winResultDetail[sizeof(g_winResultDetail) - 1] = '\0';
+        SpeechSpeakUtf8(msg, false);
     } else if (strcmp(eventName, "eventBattleResultSceneExit") == 0) {
         g_uwMenu.Clear();
         g_winResultActive = false;
@@ -2258,22 +2782,73 @@ static void SpeakGallerySoundValue(int row, int val, bool includeCategory) {
     char buf[320];
     buf[0] = '\0';
     if (row == 0) {
-        char key[32], title[192] = {0};
-        if (val >= 1 && val <= 69) {
-            _snprintf(key, sizeof(key) - 1, "BGM_TITLE_%02d", val - 1);
-            key[sizeof(key) - 1] = '\0';
-            TranslateOrFallback(key, "", title, sizeof(title));
-        }
-        if (includeCategory) {
-            if (title[0]) _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_MUSIC_CAT_TITLE_FMT), val, title);
-            else          _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_MUSIC_CAT_FMT), val);
+        if (val < 0) {
+            _snprintf(buf, sizeof(buf) - 1, "%s", T(includeCategory ? STR_GAL_MUSIC_CAT_LOCKED : STR_GAL_LOCKED));
         } else {
-            if (title[0]) _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_TRACK_TITLE_FMT), val, title);
-            else          _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_TRACK_FMT), val);
+            char key[32], title[192] = {0};
+            if (val >= 1 && val <= 69) {
+                _snprintf(key, sizeof(key) - 1, "BGM_TITLE_%02d", val - 1);
+                key[sizeof(key) - 1] = '\0';
+                TranslateOrFallback(key, "", title, sizeof(title));
+            }
+            if (includeCategory) {
+                if (title[0]) _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_MUSIC_CAT_TITLE_FMT), val, title);
+                else          _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_MUSIC_CAT_FMT), val);
+            } else {
+                if (title[0]) _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_TRACK_TITLE_FMT), val, title);
+                else          _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_TRACK_FMT), val);
+            }
         }
     } else if (row == 1) {
-        char cname[128] = {0};
-        if (val >= 1) ResolveCharacterName(val - 1, cname, sizeof(cname));
+        // Verified from main.lua @655950 & gallery_menu.gfx @68305:
+        // val == -1 displays "?" (locked); slots 1..38 follow Team + Unlockable + DLC + Boss order.
+        static const int kGalleryVoiceCharIds[38] = {
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+            0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13,
+            0x14, 0x15, 0x16, 0x17, 0x18,
+            0x1B, // 26: Mai
+            0x1C, // 27: King
+            0x1D, // 28: Yuri
+            0x20, // 29: K'
+            0x21, // 30: Kula
+            0x22, // 31: Maxima
+            0x1F, // 32: Billy Kane
+            0x25, // 33: Saiki (human / unlockable)
+            0x1E, // 34: EX Iori (Iori Clásico)
+            0x23, // 35: NESTS Kyo
+            0x24, // 36: Mr. Karate
+            0x19, // 37: Saiki (Boss)
+            0x1A  // 38: Dark Ash
+        };
+        auto ParseHexByte = [](const char* s) -> int {
+            if (!s || !s[0] || !s[1] || s[2] != '\0') return -1;
+            auto h = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+                if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+                return -1;
+            };
+            int hi = h(s[0]), lo = h(s[1]);
+            return (hi >= 0 && lo >= 0) ? ((hi << 4) | lo) : -1;
+        };
+
+        char cname[160] = {0};
+        if (val < 0) {
+            _snprintf(cname, sizeof(cname) - 1, "%s", T(STR_GAL_LOCKED));
+            cname[sizeof(cname) - 1] = '\0';
+        } else if (g_galSoundCharCode[0] && (strcmp(g_galSoundCharCode, "@@") == 0 || strchr(g_galSoundCharCode, '?') != nullptr)) {
+            char numPart[96];
+            _snprintf(numPart, sizeof(numPart) - 1, T(STR_CHAR_NUM_FMT), val);
+            numPart[sizeof(numPart) - 1] = '\0';
+            _snprintf(cname, sizeof(cname) - 1, "%s%s", numPart, T(STR_LOCKED_SUFFIX));
+            cname[sizeof(cname) - 1] = '\0';
+        } else {
+            int cid = ParseHexByte(g_galSoundCharCode);
+            if (cid < 0 && val >= 1 && val <= 38) {
+                cid = kGalleryVoiceCharIds[val - 1];
+            }
+            if (cid >= 0) ResolveCharacterName(cid, cname, sizeof(cname));
+        }
         if (includeCategory) {
             if (cname[0]) _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_VCHAR_CAT_NAME_FMT), cname);
             else          _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_VCHAR_CAT_NUM_FMT), val);
@@ -2282,11 +2857,21 @@ static void SpeakGallerySoundValue(int row, int val, bool includeCategory) {
             else          _snprintf(buf, sizeof(buf) - 1, T(STR_CHAR_NUM_FMT), val);
         }
     } else if (row == 2) {
-        if (includeCategory) _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_VOICE_CAT_FMT), val);
-        else                 _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_VOICE_NUM_FMT), val);
+        if (val < 0) {
+            _snprintf(buf, sizeof(buf) - 1, "%s", T(includeCategory ? STR_GAL_VOICE_CAT_LOCKED : STR_GAL_LOCKED));
+        } else if (includeCategory) {
+            _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_VOICE_CAT_FMT), val);
+        } else {
+            _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_VOICE_NUM_FMT), val);
+        }
     } else if (row == 3) {
-        if (includeCategory) _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_SYSV_CAT_FMT), val);
-        else                 _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_SYSV_NUM_FMT), val);
+        if (val < 0) {
+            _snprintf(buf, sizeof(buf) - 1, "%s", T(STR_GAL_LOCKED));
+        } else if (includeCategory) {
+            _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_SYSV_CAT_FMT), val);
+        } else {
+            _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_SYSV_NUM_FMT), val);
+        }
     } else {
         _snprintf(buf, sizeof(buf) - 1, T(STR_GAL_SOUND_NUM_FMT), val);
     }
@@ -2314,6 +2899,8 @@ static void HandleGalleryMenu(const char* eventName, const GFxValue* pArgs, uint
         g_galCurIdx = 0;
         g_galSoundRow = 0;
         g_galSoundVal[0] = 1; g_galSoundVal[1] = 1; g_galSoundVal[2] = 1; g_galSoundVal[3] = 1;
+        strncpy(g_galSoundCharCode, "00", sizeof(g_galSoundCharCode) - 1);
+        g_galSoundCharCode[sizeof(g_galSoundCharCode) - 1] = '\0';
         g_galSoundRowTick = 0;
         char buf[192];
         if (g_galOpenRate >= 0) {
@@ -2385,8 +2972,13 @@ static void HandleGalleryMenu(const char* eventName, const GFxValue* pArgs, uint
         if (newRow >= 0 && newRow <= 3) g_galSoundRow = newRow;
     } else if (strcmp(eventName, "eventSoundNoSelect") == 0) {
         int row = ArgInt(pArgs, numArgs, 0, -1);
-        int val = ArgInt(pArgs, numArgs, 1, -1);
-        if (row >= 0 && row <= 3 && val >= 0) {
+        int val = ArgInt(pArgs, numArgs, 1, -2);
+        if (row >= 0 && row <= 3 && val >= -1) {
+            if (row == 1) {
+                const char* code = ArgStr(pArgs, numArgs, 2);
+                strncpy(g_galSoundCharCode, code ? code : "", sizeof(g_galSoundCharCode) - 1);
+                g_galSoundCharCode[sizeof(g_galSoundCharCode) - 1] = '\0';
+            }
             bool changed = (g_galSoundVal[row] != val);
             g_galSoundVal[row] = val;
             if (row == g_galSoundRow && changed && (GetTickCount() - g_galSoundRowTick) > 35) {
@@ -2416,16 +3008,6 @@ static void HandleRanking(const char* eventName, const GFxValue* pArgs, uint32_t
 }
 
 static bool HandleCommonAndBattleResults(const char* eventName, const GFxValue* pArgs, uint32_t numArgs) {
-    if (strcmp(eventName, "eventStartCompleteAnimation") == 0) {
-        SpeechSpeakUtf8(T(STR_COMPLETED_EXCL), true);
-        return true;
-    }
-    if (strcmp(eventName, "eventPlayer1MissionCompleteAnimation") == 0) {
-        return true;
-    }
-    if (strcmp(eventName, "eventBattleGaugeSetStageMessage") == 0) {
-        return true;
-    }
     if (strcmp(eventName, "eventUnqueEndingStart") == 0 || strcmp(eventName, "eventUniqueEndingStart") == 0) {
         LogSetScene("ending");
         char txt[384];
@@ -2472,16 +3054,18 @@ static bool HandleCommonAndBattleResults(const char* eventName, const GFxValue* 
         return true;
     }
 
-    if (strcmp(eventName, "BattleStart") == 0)               { LogSetScene("battle"); CombatRadarSetBattleActive(true); CombatRadarOnNewRound(); return true; }
-    if (strcmp(eventName, "eventBattleResultYouWin") == 0)   { CombatRadarSetBattleActive(false); SpeechSpeakUtf8(T(STR_EVT_VICTORY), true); return true; }
-    if (strcmp(eventName, "eventBattleResultYouLose") == 0)  { CombatRadarSetBattleActive(false); SpeechSpeakUtf8(T(STR_EVT_DEFEAT), true); return true; }
-    if (strcmp(eventName, "eventBattleResult1PWin") == 0)    { CombatRadarSetBattleActive(false); SpeechSpeakUtf8(T(STR_EVT_P1_WINS), true); return true; }
-    if (strcmp(eventName, "eventBattleResult2PWin") == 0)    { CombatRadarSetBattleActive(false); SpeechSpeakUtf8(T(STR_EVT_P2_WINS), true); return true; }
-    if (strcmp(eventName, "eventBattleResultKO") == 0)       { CombatRadarSetBattleActive(false); SpeechSpeakUtf8(T(STR_EVT_KO), true); return true; }
-    if (strcmp(eventName, "eventBattleResultDoubleKO") == 0) { CombatRadarSetBattleActive(false); SpeechSpeakUtf8(T(STR_EVT_DOUBLE_KO), true); return true; }
-    if (strcmp(eventName, "eventBattleResultPerfect") == 0)  { SpeechSpeakUtf8(T(STR_EVT_PERFECT), false); return true; }
-    if (strcmp(eventName, "eventBattleResultTimeUp") == 0)   { CombatRadarSetBattleActive(false); SpeechSpeakUtf8(T(STR_EVT_TIME_UP), true); return true; }
-    if (strcmp(eventName, "eventBattleResultDrawGame") == 0) { CombatRadarSetBattleActive(false); SpeechSpeakUtf8(T(STR_EVT_DRAW), true); return true; }
+    if (strcmp(eventName, "BattleStart") == 0) {
+        g_trnMenuHidden = false;
+        g_tutorialDialogOpen = false;
+        g_btnOptOpen = false;
+        g_p1ComboActive = false;
+        g_p1ComboHits = 0;
+        g_p1ComboLastDmg = 0;
+        LogSetScene("battle");
+        CombatRadarSetBattleActive(true);
+        CombatRadarOnNewRound();
+        return true;
+    }
 
     if (strcmp(eventName, "eventPlayerDataMenuOpen") == 0)   { LogSetScene("player_data"); SpeechSpeakUtf8(T(STR_MENU_PLAYER_DATA), true); return true; }
     if (strcmp(eventName, "eventReplayMenuOpen") == 0)       { LogSetScene("replay"); SpeechSpeakUtf8(T(STR_MENU_REPLAYS), true); return true; }
@@ -2531,7 +3115,6 @@ static bool IsBenignAnimationEvent(const char* nodeName, const char* eventName) 
            strcmp(eventName, "eventEraseCompleteAnimation") == 0 ||
            strcmp(eventName, "eventFnishStart") == 0 ||
            strcmp(eventName, "eventFnishStop") == 0 ||
-           strcmp(eventName, "Player1MessageAnimationStart") == 0 ||
            strcmp(eventName, "Player2MessageAnimationStart") == 0 ||
            strcmp(eventName, "eventMessageErase") == 0 ||
            strcmp(eventName, "VisibleKeyHistory") == 0 ||
@@ -2557,6 +3140,7 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
     }
 
     if (strcmp(eventName, "eventBattleGaugeAppear") == 0) {
+        g_trnCloseTick   = 0;
         g_p1ComboActive  = false;
         g_p1ComboHits    = 0;
         g_p1ComboLastDmg = 0;
@@ -2564,6 +3148,7 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
         return true;
     }
     if (strcmp(eventName, "eventBattleGaugeErase") == 0) {
+        g_trnCloseTick   = 0;
         g_p1ComboActive  = false;
         g_p1ComboHits    = 0;
         g_p1ComboLastDmg = 0;
@@ -2611,6 +3196,90 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
         return true;
     }
 
+    if (strcmp(eventName, "eventBattleResultKO") == 0)       { CombatRadarSetBattleActive(false); SpeakBattleBanner(T(STR_EVT_KO), true); return true; }
+    if (strcmp(eventName, "eventBattleResultDoubleKO") == 0) { CombatRadarSetBattleActive(false); SpeakBattleBanner(T(STR_EVT_DOUBLE_KO), true); return true; }
+    if (strcmp(eventName, "eventBattleResultTimeUp") == 0)   { CombatRadarSetBattleActive(false); SpeakBattleBanner(T(STR_EVT_TIME_UP), true); return true; }
+    if (strcmp(eventName, "eventBattleResultPerfect") == 0)  { SpeakBattleBanner(T(STR_EVT_PERFECT), false); return true; }
+    if (strcmp(eventName, "eventBattleResultYouWin") == 0)   { CombatRadarSetBattleActive(false); SpeakBattleBanner(T(STR_EVT_VICTORY), true); return true; }
+    if (strcmp(eventName, "eventBattleResultYouLose") == 0)  { CombatRadarSetBattleActive(false); SpeakBattleBanner(T(STR_EVT_DEFEAT), true); return true; }
+    if (strcmp(eventName, "eventBattleResult1PWin") == 0)    { CombatRadarSetBattleActive(false); SpeakBattleBanner(T(STR_EVT_P1_WINS), true); return true; }
+    if (strcmp(eventName, "eventBattleResult2PWin") == 0)    { CombatRadarSetBattleActive(false); SpeakBattleBanner(T(STR_EVT_P2_WINS), true); return true; }
+    if (strcmp(eventName, "eventBattleResultDrawGame") == 0) { CombatRadarSetBattleActive(false); SpeakBattleBanner(T(STR_EVT_DRAW), true); return true; }
+    if (strcmp(eventName, "eventStartCompleteAnimation") == 0) { SpeakBattleBanner(T(STR_COMPLETED_EXCL), true); return true; }
+    if (strcmp(eventName, "eventBattleGaugeSetStageMessage") == 0) {
+        for (uint32_t i = 0; i < numArgs; i++) {
+            if (ArgIsStr(pArgs, numArgs, i)) {
+                char stageTxt[160];
+                KofResolveText(ArgStr(pArgs, numArgs, i), stageTxt, sizeof(stageTxt));
+                if (stageTxt[0] && strcmp(stageTxt, g_lastStageBanner) != 0) {
+                    strncpy(g_lastStageBanner, stageTxt, sizeof(g_lastStageBanner) - 1);
+                    g_lastStageBanner[sizeof(g_lastStageBanner) - 1] = '\0';
+                    SpeakBattleBanner(stageTxt, false, 2000);
+                }
+                break;
+            }
+        }
+        return true;
+    }
+
+    if (strcmp(eventName, "AddKeyOperationMessage") == 0 ||
+        strcmp(eventName, "AppearKeyOparationMessage") == 0) {
+        // Verified in main.lua @406890: pressing Backspace (SELECT) in Practice Menu fires
+        // eventTrainingMenuClose -> DisappearKeyOparationMessage ->
+        // AddKeyOperationMessage(<BUTTON_SELECT_ICON>, "@KEY_RETURN") -> AppearKeyOparationMessage
+        // while keeping the practice simulation frozen. Normal resume NEVER calls either!
+        if (g_inPracticeMode && !g_trnOpen && !g_trnMenuHidden &&
+            !g_cmdOpen && !g_btnOptOpen && !g_msgBoxOpen && !g_overlapMenu.open &&
+            g_trnCloseTick != 0 && (GetTickCount() - g_trnCloseTick) < 1500) {
+            bool trigger = (strcmp(eventName, "AppearKeyOparationMessage") == 0);
+            if (!trigger) {
+                for (uint32_t i = 0; i < numArgs; ++i) {
+                    if (ArgIsStr(pArgs, numArgs, i) &&
+                        ContainsNoCase(ArgStr(pArgs, numArgs, i), "KEY_RETURN")) {
+                        trigger = true;
+                        break;
+                    }
+                }
+            }
+            if (trigger) {
+                g_trnCloseTick = 0;
+                g_trnMenuHidden = true;
+                CombatRadarSetPaused(true);
+                LogSetScene("practice_menu");
+                LogEvent("PRACTICE", "Menu hidden via Backspace (%s)", eventName);
+                SpeechSpeakUtf8(T(STR_PRACTICE_MENU_HIDDEN), true);
+            }
+        }
+        return true;
+    }
+
+    if (strcmp(eventName, "Player1MessageAnimationStart") == 0) {
+        // Verified in battle_message.gfx & kofxiii.exe @0x48913D / 0x48DC64:
+        //   1=Counter, 2=Guard Crush, 3=Super Cancel, 4=Drive Cancel,
+        //   5=Hyper Drive Cancel, 6=Stun, 7=MAX Cancel
+        // Spoken ONLY in Practice Mode and Trials (silent during real matches).
+        if ((g_inPracticeMode || g_trialStepCount > 0) && !AnyCombatOverlayOpen()) {
+            int msgId = ArgInt(pArgs, numArgs, 0, -1);
+            StrId cancelId = STR_COUNT;
+            if (msgId == 3)      cancelId = STR_CANCEL_SUPER;
+            else if (msgId == 4) cancelId = STR_CANCEL_DRIVE;
+            else if (msgId == 5) cancelId = STR_CANCEL_HD;
+            else if (msgId == 7) cancelId = STR_CANCEL_MAX;
+            if (cancelId != STR_COUNT) {
+                static DWORD s_lastCancelTick = 0;
+                static int   s_lastCancelId   = -1;
+                DWORD now = GetTickCount();
+                if (msgId != s_lastCancelId || (now - s_lastCancelTick) >= 250) {
+                    s_lastCancelId   = msgId;
+                    s_lastCancelTick = now;
+                    LogEvent("CANCEL", "Practice/Trial cancel id=%d => %s", msgId, T(cancelId));
+                    SpeechSpeakUtf8(T(cancelId), false);
+                }
+            }
+        }
+        return true;
+    }
+
     if (IsBenignAnimationEvent(nodeName, eventName)) {
         return true;
     }
@@ -2637,7 +3306,14 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
             g_galOpen = false;
             g_winResultActive = false;
             g_inPracticeMode = false;
+            g_trnOpen = false;
+            g_trnMenuHidden = false;
+            g_trnCloseTick = 0;
             g_trnScoreBoardOpen = false;
+            g_btnOptOpen = false;
+            g_tutorialDialogOpen = false;
+            g_trialMenuOpen = false;
+            g_lastStageBanner[0] = '\0';
             g_p1ComboActive = false;
             g_p1ComboHits = 0;
             g_p1ComboLastDmg = 0;
@@ -2661,11 +3337,11 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
             LogSetScene("custom_menu");
         } else if (strcmp(eventName, "eventCustomMenuClose") == 0) {
             CombatRadarOnNewRound();
-            CombatRadarSetPaused(false);
         }
         HandleCustomMenu(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "option_")) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         if (ContainsNoCase(nodeName, "option_buttonoption")) LogSetScene("button_config");
         else LogSetScene("options");
         HandleOptionScreens(nodeName, eventName, pArgs, numArgs);
@@ -2677,22 +3353,29 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
         HandlePracticeMenu(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "tutorial") || ContainsNoCase(nodeName, "battle_mission") || ContainsNoCase(nodeName, "trial_")) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         HandleTutorialMissionAndTrials(nodeName, eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "dialogue") || ContainsNoCase(nodeName, "story_")) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         HandleStoryAndDialogue(nodeName, eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "controller_select")) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         HandleControllerSelect(eventName, pArgs, numArgs);
         return true;
     } else if (Phase7OnGfxEvent(nodeName, eventName, pArgs, numArgs)) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         CombatRadarSetBattleActive(false);
         return true;
     } else if (ContainsNoCase(nodeName, "character_select")) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         CombatRadarSetBattleActive(false);
+        g_lastStageBanner[0] = '\0';
         HandleCharacterSelect(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "order_select") || ContainsNoCase(nodeName, "stage_select")) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         CombatRadarSetBattleActive(false);
         HandleOrderAndStageSelect(nodeName, eventName, pArgs, numArgs);
         return true;
@@ -2700,23 +3383,19 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
         HandleUserWin(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "gallery_menu")) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         CombatRadarSetBattleActive(false);
         HandleGalleryMenu(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "ranking")) {
+        g_mainMenuOpen = false; g_mainMenuPendingReannounce = false;
         CombatRadarSetBattleActive(false);
         HandleRanking(eventName, pArgs, numArgs);
         return true;
     } else if (ContainsNoCase(nodeName, "intrusion")) {
-        static DWORD lastIntrusionTick = 0;
-        DWORD now = GetTickCount();
-        if (lastIntrusionTick == 0 || (now - lastIntrusionTick) >= 3000) {
-            lastIntrusionTick = now;
-            CombatRadarSetBattleActive(false);
-            SpeechSpeakUtf8(T(STR_NEW_CHALLENGER), true);
-        }
+        AnnounceNewChallenger();
         return true;
-    } else if (ContainsNoCase(nodeName, "continue")) {
+    } else if (ContainsNoCase(nodeName, "continue") || ContainsNoCase(nodeName, "gameover")) {
         CombatRadarSetBattleActive(false);
         HandleContinue(eventName, pArgs, numArgs);
         return true;
@@ -2728,6 +3407,53 @@ bool UiReaderOnGfxEvent(const char* nodeName, const char* eventName,
 void UiReaderOnExternalInterface(const char* methodName,
                                  const GFxValue* pArgs, uint32_t argCount) {
     if (!methodName) return;
+
+    if (strcmp(methodName, "kofxSoundPostEvent") == 0 && argCount >= 1) {
+        const char* snd = ArgStr(pArgs, argCount, 0);
+        if (snd && snd[0]) {
+            if (strcmp(snd, "battle_pause_off") == 0) {
+                g_trnMenuHidden = false;
+                g_btnOptOpen = false;
+                if (!AnyCombatOverlayOpen()) {
+                    CombatRadarSetPaused(false);
+                }
+                return;
+            }
+            if (strncmp(snd, "announce_round_", 15) == 0 && snd[15] >= '1' && snd[15] <= '9') {
+                int rnum = snd[15] - '0';
+                char buf[64];
+                _snprintf(buf, sizeof(buf) - 1, T(STR_ROUND_NUM_FMT), rnum);
+                buf[sizeof(buf) - 1] = '\0';
+                SpeakBattleBanner(buf, true, 1500);
+                return;
+            }
+            if (strcmp(snd, "announce_final_round") == 0) {
+                SpeakBattleBanner(T(STR_ROUND_FINAL), true, 1500);
+                return;
+            }
+            if (strcmp(snd, "announce_extra_round") == 0) {
+                SpeakBattleBanner(T(STR_ROUND_EXTRA), true, 1500);
+                return;
+            }
+            if (strcmp(snd, "announce_select_order") == 0) {
+                FlushOrderSelectPrompt();
+                return;
+            }
+            if (strcmp(snd, "announce_hcnc") == 0 || strcmp(snd, "se_online_challenger") == 0) {
+                AnnounceNewChallenger();
+                return;
+            }
+        }
+        return;
+    }
+
+    if (strcmp(methodName, "kofxPlayBGM") == 0 && argCount >= 1) {
+        const char* bgm = ArgStr(pArgs, argCount, 0);
+        if (bgm && strcmp(bgm, "new_challenger") == 0) {
+            AnnounceNewChallenger();
+        }
+        return;
+    }
 
     if (strcmp(methodName, "exGetBattleWinnerPlayerId") == 0) {
         if (g_winResultActive && !g_winWinnerSpoken) {
@@ -2776,18 +3502,27 @@ void UiReaderOnExternalInterface(const char* methodName,
 
     if (strcmp(methodName, "exSetUICurrentAvatar") == 0 && argCount >= 2) {
         int pid = ArgInt(pArgs, argCount, 0, 0);
+        if (pid < 0 || pid > 1) pid = 0;
         int avatarId = ArgInt(pArgs, argCount, 1, -1);
+        // Online: ignore remote player's random-edit roulette & cursor updates completely
+        int onlineLocalPid = CombatRadarGetOnlineLocalPid();
+        if (onlineLocalPid >= 0 && pid != onlineLocalPid) return;
+        if (g_charaInColorSelect[pid]) return;
         char name[128];
         ResolveCharacterName(avatarId, name, sizeof(name));
         if (name[0]) {
             char* prev = (pid == 1) ? g_lastCharaNameP2 : g_lastCharaNameP1;
-            if (strcmp(prev, name) != 0) {
+            if (strcmp(prev, name) != 0 && avatarId != g_charaLastSpokenId[pid]) {
                 strncpy(prev, name, 95);
                 prev[95] = '\0';
-                char buf[160];
-                if (pid == 1) _snprintf(buf, sizeof(buf) - 1, T(STR_P2_COLON_FMT), name);
-                else          _snprintf(buf, sizeof(buf) - 1, "%s", name);
-                SpeechSpeakUtf8(buf, true);
+                if (g_charaInputReady[pid]) {
+                    g_charaLastSpokenId[pid] = avatarId;
+                    char buf[160];
+                    if (pid == 1 && onlineLocalPid < 0) _snprintf(buf, sizeof(buf) - 1, T(STR_P2_COLON_FMT), name);
+                    else                                _snprintf(buf, sizeof(buf) - 1, "%s", name);
+                    buf[sizeof(buf) - 1] = '\0';
+                    SpeechSpeakUtf8(buf, true);
+                }
             }
         }
     }
@@ -2874,6 +3609,46 @@ static void FlushPendingPracticePage() {
 void UiReaderTick() {
     FlushPendingStoryLine(false);
     FlushPendingPracticePage();
+
+    // Safety fallback for Order Select prompt if announce_select_order didn't fire
+    if (g_orderPromptPending && (GetTickCount() - g_orderStartTick) >= 1500) {
+        FlushOrderSelectPrompt();
+    }
+
+    // Announce newly loaded Trial combo once all eventAddTrialEvent steps settle (90ms)
+    if (g_trialPendingSpeak && g_trialStepCount > 0 && (GetTickCount() - g_trialPendingTick) >= 90) {
+        g_trialPendingSpeak = false;
+        g_trialNeedSpeakOnAdd = false;
+        char hdr[96];
+        _snprintf(hdr, sizeof(hdr) - 1, T(STR_TRIAL_LEVEL_FMT), g_trialLevel > 0 ? g_trialLevel : 1);
+        hdr[sizeof(hdr) - 1] = '\0';
+        SpeakTrialCombo(hdr, true);
+    }
+
+    // Re-announce Main Menu once all unlock/reward popups have been dismissed
+    if (g_mainMenuPendingReannounce && (GetTickCount() - g_mainMenuReannounceTick) >= 180) {
+        g_mainMenuPendingReannounce = false;
+        if (g_mainMenuOpen && !g_msgBoxOpen && !g_overlapMenu.open) {
+            SpeakMainMenuItem(g_mainMenuIdx, true);
+        }
+    }
+
+    // Deferred Practice Menu Backspace-hide detector:
+    // If Practice Menu closed >= 400ms ago and KOF XIII's native SceneAdvanceLock (0x7F498C)
+    // is STILL locked (1), the user hid the menu with Backspace (SELECT).
+    if (g_trnCloseTick != 0 && (GetTickCount() - g_trnCloseTick) >= 400) {
+        g_trnCloseTick = 0;
+        if (g_inPracticeMode && !g_trnOpen && !g_trnMenuHidden &&
+            !g_cmdOpen && !g_btnOptOpen && !g_msgBoxOpen && !g_overlapMenu.open &&
+            CombatRadarIsSceneAdvanceLocked()) {
+            g_trnMenuHidden = true;
+            CombatRadarSetPaused(true);
+            LogSetScene("practice_menu");
+            LogEvent("PRACTICE", "Menu hidden via Backspace (SceneAdvanceLock=1 @+400ms)");
+            SpeechSpeakUtf8(T(STR_PRACTICE_MENU_HIDDEN), true);
+        }
+    }
+
     Phase7Tick();
 }
 
@@ -3093,11 +3868,8 @@ void UiReaderOnBattleMissionText(const char* formattedMissionUtf8) {
     g_activeMissionRaw[sizeof(g_activeMissionRaw) - 1] = '\0';
     g_missionActive = true;
 
-    char buf[640];
-    _snprintf(buf, sizeof(buf) - 1, T(STR_MISSION_FMT), fmt);
-    buf[sizeof(buf) - 1] = '\0';
     LogEvent("MISSION", "active => \"%s\"", fmt);
-    SpeechSpeakUtf8(buf, false);
+    SpeechSpeakUtf8(fmt, false);
 }
 
 void UiReaderOnTranslation(const char* key, const char* translatedUtf8) {
@@ -3215,6 +3987,10 @@ void UiReaderSpeakCurrentContext() {
         ResolveAndFormat(g_activeMissionRaw, fmt, sizeof(fmt));
         _snprintf(buf, sizeof(buf) - 1, T(STR_MISSION_CUR_FMT), fmt);
         SpeechSpeakUtf8(buf, true);
+        return;
+    }
+    if (g_msgBoxOpen && g_lastMsgBoxText[0]) {
+        SpeechSpeakUtf8(g_lastMsgBoxText, true);
         return;
     }
     if (g_winResultActive && g_winResultDetail[0]) {

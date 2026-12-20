@@ -28,7 +28,9 @@ ModConfig g_config = {
     100,    // combatProjectileVolume
     100,    // combatBlockVolume
     100,    // combatHitVolume
+    100,    // combatWallVolume
     0,      // combatTickWave (0=Brillante, 1=Cristalino, 2=Madera suave)
+    true,   // battleAnnouncements (Shift+F6)
     true,   // audioDescEnabled
     true,   // audioDescCharacters
     true,   // audioDescStages
@@ -79,8 +81,11 @@ void SaveDefaultConfigIfMissing(const wchar_t* iniPath) {
         "ProjectileVolume=100\r\n"
         "BlockVolume=100\r\n"
         "HitVolume=100\r\n"
+        "WallVolume=100\r\n"
         "; Radar tick waveform (Shift+F5): 0=Bright, 1=Crystal, 2=Soft wood\r\n"
         "TickWave=0\r\n"
+        "; Spoken battle banners (Round, K.O., Win/Lose, Perfect, Stage, Game Over; toggle with Shift+F6)\r\n"
+        "BattleAnnouncements=1\r\n"
         "\r\n"
         "[AudioDescription]\r\n"
         "; Screen-reader Audio Description (toggle with Shift+F8; repeat with F6)\r\n"
@@ -129,8 +134,10 @@ void LoadModConfig(const wchar_t* iniPath) {
     g_config.combatProjectileVolume = ClampVol200((int)GetPrivateProfileIntW(L"CombatAudio", L"ProjectileVolume", 100, iniPath));
     g_config.combatBlockVolume      = ClampVol200((int)GetPrivateProfileIntW(L"CombatAudio", L"BlockVolume", 100, iniPath));
     g_config.combatHitVolume        = ClampVol200((int)GetPrivateProfileIntW(L"CombatAudio", L"HitVolume", 100, iniPath));
+    g_config.combatWallVolume       = ClampVol200((int)GetPrivateProfileIntW(L"CombatAudio", L"WallVolume", 100, iniPath));
     g_config.combatTickWave       = (int)GetPrivateProfileIntW(L"CombatAudio", L"TickWave", 0, iniPath);
     if (g_config.combatTickWave < 0 || g_config.combatTickWave > 2) g_config.combatTickWave = 0;
+    g_config.battleAnnouncements  = GetPrivateProfileIntW(L"CombatAudio", L"BattleAnnouncements", 1, iniPath) != 0;
     g_config.audioDescEnabled     = GetPrivateProfileIntW(L"AudioDescription", L"Enabled", 1, iniPath) != 0;
     g_config.audioDescCharacters  = GetPrivateProfileIntW(L"AudioDescription", L"CharacterSelect", 1, iniPath) != 0;
     g_config.audioDescStages      = GetPrivateProfileIntW(L"AudioDescription", L"StageSelect", 1, iniPath) != 0;
@@ -167,7 +174,13 @@ void SaveCombatAudioConfig() {
     WriteIniInt(L"CombatAudio", L"ProjectileVolume", g_config.combatProjectileVolume);
     WriteIniInt(L"CombatAudio", L"BlockVolume",      g_config.combatBlockVolume);
     WriteIniInt(L"CombatAudio", L"HitVolume",        g_config.combatHitVolume);
+    WriteIniInt(L"CombatAudio", L"WallVolume",       g_config.combatWallVolume);
     WriteIniInt(L"CombatAudio", L"TickWave",         g_config.combatTickWave);
+}
+
+void SaveBattleAnnouncementsConfig() {
+    if (!g_iniPath[0]) return;
+    WriteIniInt(L"CombatAudio", L"BattleAnnouncements", g_config.battleAnnouncements ? 1 : 0);
 }
 
 void SaveAudioDescConfig() {

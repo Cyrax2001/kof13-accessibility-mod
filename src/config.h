@@ -25,9 +25,11 @@ struct ModConfig {
     int  combatPowerVolume;      // 0 .. 100 (Power stocks 1..5)
     int  combatDriveVolume;      // 0 .. 100 (Hyper Drive 50% / 100%)
     int  combatProjectileVolume; // 0 .. 100 (Flying projectiles P1 & P2)
-    int  combatBlockVolume;      // 0 .. 100 (Guard "tack" & Guard Crush P1 & P2)
-    int  combatHitVolume;        // 0 .. 100 (Hit types & throws P1 & P2)
+    int  combatBlockVolume;      // 0 .. 200 (Guard "tack" & Guard Crush P1 & P2)
+    int  combatHitVolume;        // 0 .. 200 (Hit types & throws P1 & P2)
+    int  combatWallVolume;       // 0 .. 200 (Stage corner singing-bowl wall ambience)
     int  combatTickWave;         // 0=Brillante, 1=Cristalino, 2=Madera suave
+    bool battleAnnouncements;    // Spoken round/KO/Win/Stage/GameOver banners (Shift+F6)
     bool audioDescEnabled;       // Master toggle for Phase 6 Audio Description (Shift+F8)
     bool audioDescCharacters;    // Character Select visual descriptions
     bool audioDescStages;        // Stage Select visual descriptions
@@ -40,3 +42,4 @@ void LoadModConfig(const wchar_t* iniPath);
 void SaveDefaultConfigIfMissing(const wchar_t* iniPath);
 void SaveCombatAudioConfig();
 void SaveAudioDescConfig();
+void SaveBattleAnnouncementsConfig();

@@ -1,4 +1,5 @@
 #include "kof_hooks.h"
+#include "kof_edition.h"
 #include "ui_reader.h"
 #include "combat_radar.h"
 #include "audio_desc.h"
@@ -11,41 +12,9 @@
 #include <stdio.h>
 #include <string.h>
 
-// ============================================================================
-// Exact KOF XIII Steam Edition (2013-12-03 x86) RVAs & layouts (ASLR-safe)
-// ============================================================================
-static const uintptr_t RVA_GFXNODE_INVOKE_EVENT     = 0x000EA1F0;
-static const uintptr_t RVA_EXT_INTERFACE_CALLBACK   = 0x00138270;
-static const uintptr_t RVA_TRANSLATOR_TRANSLATE     = 0x000A5770;
-static const uintptr_t RVA_TRANSLATOR_MOVIE_CAPTION = 0x000A5D40;
-static const uintptr_t RVA_BUILD_MISSION_TEXT       = 0x00051B00;
-static const uintptr_t RVA_AVATAR_POST_COMBAT_EVENT = 0x0000D080;
-static const uintptr_t RVA_MISSILE_ON_RECT_UPDATE   = 0x00085E10;
-static const uintptr_t RVA_WMV_PLAYER_OPEN          = 0x00120940;
-static const uintptr_t RVA_WMV_PLAYER_PLAY          = 0x00121030;
-static const uintptr_t RVA_WMV_PLAYER_CLOSE         = 0x00120E60;
-static const uintptr_t RVA_GFX_SET_EXT_RETVAL       = 0x00265610;
-static const uintptr_t RVA_TRANSLATOR_SINGLETON     = 0x00431C88;
-static const uintptr_t RVA_BATTLE_RESULT_MGR        = 0x00431DD0;
-static const uintptr_t RVA_BATTLE_RESULT_INIT_FLAG  = 0x00432074;
-static const uintptr_t RVA_GET_WINNER_PLAYER_ID     = 0x00020310;
-
 static uintptr_t g_exeBase = 0x00400000;
 
-// Expected prologues (instruction-boundary exact & relocation-independent)
-static const uint8_t SIG_GFXNODE_INVOKE[5] = { 0x55, 0x8B, 0xEC, 0x6A, 0xFF };
-static const uint8_t SIG_EXT_INTERFACE[6]  = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
-static const uint8_t SIG_TRANSLATOR[5]     = { 0x55, 0x8B, 0xEC, 0x6A, 0xFF };
-static const uint8_t SIG_MOVIE_CAPTION[5]  = { 0x55, 0x8B, 0xEC, 0x51, 0x53 };
-static const uint8_t SIG_MISSION_TEXT[5]   = { 0x55, 0x8B, 0xEC, 0x6A, 0xFF };
-static const uint8_t SIG_AVATAR_POST_EVT[6]= { 0x55, 0x8B, 0xEC, 0x8B, 0x41, 0x08 };
-static const uint8_t SIG_MISSILE_UPDATE[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8 };
-static const uint8_t SIG_WMV_OPEN[5]       = { 0x55, 0x8B, 0xEC, 0x6A, 0xFF };
-static const uint8_t SIG_WMV_PLAY[5]       = { 0x8B, 0x41, 0x10, 0x8B, 0x08 };
-static const uint8_t SIG_WMV_CLOSE[5]      = { 0x55, 0x8B, 0xEC, 0x6A, 0xFF };
-static const uint8_t SIG_GFX_SET_EXT_RETVAL[10] = { 0x8B, 0x54, 0x24, 0x04, 0x8D, 0x81, 0xE4, 0x09, 0x00, 0x00 };
-
-// MSVC 2008/2010 std::string SSO layout (verified in GfxNode ctor at 0x004E978F)
+// MSVC std::string SSO layout (24 bytes — identical in MSVC 2010 Steam Edition & MSVC 2019/2022 Global Match!)
 struct MsvcString {
     union {
         char  buf[16];
@@ -80,14 +49,21 @@ static GFxValue g_lastExtRetVal = {0};
 static char     g_lastExtRetStr[256] = {0};
 
 // Using __fastcall with dummy EDX matches MSVC __thiscall (ECX + stack args + callee ret N)
-typedef void (__fastcall *GfxNodeInvokeOriginalFn)(void* thisNode, void* edxDummy,
-                                                   const char* eventName, const GFxValue* pArgs, uint32_t numArgs);
+typedef void (__fastcall *GfxNodeInvokeOriginalFn_SE)(void* thisNode, void* edxDummy,
+                                                      const char* eventName, const GFxValue* pArgs, uint32_t numArgs);
+typedef void (__fastcall *GfxNodeInvokeOriginalFn_GM)(void* thisNode, void* edxDummy,
+                                                      const char* eventName, uint32_t eventNameLen,
+                                                      const GFxValue* pArgs, uint32_t numArgs);
 typedef void (__fastcall *ExtInterfaceOriginalFn)(void* thisHandler, void* edxDummy,
                                                   void* pMovie, const char* methodName, const GFxValue* pArgs, uint32_t argCount);
-typedef const char* (__fastcall *TranslatorOriginalFn)(const char* key, void* edxDummy, void* translatorSingleton);
-typedef const char* (__stdcall *MovieCaptionOriginalFn)(void* translatorSingleton, const char* fullPath);
-typedef MsvcString* (__cdecl *BuildMissionTextOriginalFn)(MsvcString* outStr);
-// GFxMovieView::IsAvailable(const char* pPath) -> vtable + 0x28 (verified at 0x004EA355)
+typedef const char* (__fastcall *TranslatorOriginalFn_SE)(const char* key, void* edxDummy, void* translatorSingleton);
+typedef const char* (__fastcall *TranslatorOriginalFn_GM)(void* translatorSingleton, void* edxDummy, const char* key);
+typedef const char* (__stdcall  *MovieCaptionOriginalFn_SE)(void* translatorSingleton, const char* fullPath);
+typedef MsvcString* (__fastcall *MovieCaptionOriginalFn_GM)(void* thisCaptionPlayer, void* edxDummy,
+                                                            MsvcString* outStr, const char* mesKey);
+typedef MsvcString* (__cdecl    *BuildMissionTextOriginalFn_SE)(MsvcString* outStr);
+typedef MsvcString* (__fastcall *BuildMissionTextOriginalFn_GM)(MsvcString* outStr, void* edxDummy);
+// GFxMovieView::IsAvailable(const char* pPath) -> vtable + 0x28 (verified in both SE & GM)
 typedef bool (__fastcall *GfxMovieIsAvailableFn)(void* thisMovie, void* edxDummy, const char* path);
 
 static volatile LONG g_inInternalTranslate = 0;
@@ -102,21 +78,23 @@ bool KofReadBattleResult(KofBattleResultData* out) {
     memset(out, 0, sizeof(*out));
     if (!g_exeBase) return false;
 
-    const uint8_t* initFlag = (const uint8_t*)(g_exeBase + RVA_BATTLE_RESULT_INIT_FLAG);
-    const uint8_t* mgrBase  = (const uint8_t*)(g_exeBase + RVA_BATTLE_RESULT_MGR);
-    if (!KofIsReadablePtr(initFlag, 1) || ((*initFlag) & 1) == 0) return false;
-    if (!KofIsReadablePtr(mgrBase, 0x208)) return false;
+    const KofOffsets& off = KofGetOffsets();
+    if (!KofIsStaticInitialized(g_exeBase, off.rvaGameDataInitFlag)) return false;
+
+    const uint8_t* mgrBase = (const uint8_t*)(g_exeBase + off.rvaPlayerSlotBase);
+    if (!KofIsReadablePtr(mgrBase, off.stridePlayerSlot * 2)) return false;
 
     typedef int (__fastcall *GetWinnerFn)(void* thisMgr, void* edxDummy);
-    GetWinnerFn getWinner = (GetWinnerFn)(g_exeBase + RVA_GET_WINNER_PLAYER_ID);
+    GetWinnerFn getWinner = (GetWinnerFn)(g_exeBase + off.rvaGetWinnerPlayerId);
     if (!KofIsReadablePtr((const void*)getWinner, 4)) return false;
 
     int winner = getWinner((void*)mgrBase, nullptr);
     if (winner < 0 || winner > 1) winner = 0;
     out->winnerPlayerId = winner;
 
-    const uint8_t* blk = mgrBase + (size_t)winner * 0x104;
-    if (!KofIsReadablePtr(blk + 0xC0, 20)) return false;
+    const uint8_t* blk = mgrBase + (size_t)winner * off.stridePlayerSlot;
+    const uint8_t* bonusBase = blk + off.offSlotBonusBase;
+    if (!KofIsReadablePtr(bonusBase, 20)) return false;
 
     auto clampScore = [](int v) -> int {
         if (v < 0) return 0;
@@ -124,17 +102,17 @@ bool KofReadBattleResult(KofBattleResultData* out) {
         return v;
     };
 
-    out->lifeBonus       = clampScore(*(const int32_t*)(blk + 0xC0));
-    out->timeBonus       = clampScore(*(const int32_t*)(blk + 0xC4));
-    out->perfectBonus    = clampScore(*(const int32_t*)(blk + 0xC8));
-    out->successiveBonus = clampScore(*(const int32_t*)(blk + 0xCC));
-    out->maxComboBonus   = clampScore(*(const int32_t*)(blk + 0xD0));
+    out->lifeBonus       = clampScore(*(const int32_t*)(bonusBase + 0x00));
+    out->timeBonus       = clampScore(*(const int32_t*)(bonusBase + 0x04));
+    out->perfectBonus    = clampScore(*(const int32_t*)(bonusBase + 0x08));
+    out->successiveBonus = clampScore(*(const int32_t*)(bonusBase + 0x0C));
+    out->maxComboBonus   = clampScore(*(const int32_t*)(bonusBase + 0x10));
 
     int64_t sum = (int64_t)out->lifeBonus + out->timeBonus + out->perfectBonus +
                   out->successiveBonus + out->maxComboBonus;
     out->totalScore = (sum > 99999999) ? 99999999 : (sum < 0 ? 0 : (int)sum);
 
-    // Exact thresholds verified in kofxiii.exe @ 0x0041FDB0
+    // Exact thresholds verified in kofxiii.exe @ 0x0041FDB0 & game.exe
     const char* rk = "C";
     if      (out->totalScore > 400000) rk = "SS";
     else if (out->totalScore > 300000) rk = "S";
@@ -146,11 +124,12 @@ bool KofReadBattleResult(KofBattleResultData* out) {
 }
 
 static const char* SafeReadGfxNodeName(void* gfxNode) {
-    if (!KofIsReadablePtr(gfxNode, 0x90)) return "?";
-    const MsvcString* s1 = (const MsvcString*)((const uint8_t*)gfxNode + 0x38);
+    const KofOffsets& off = KofGetOffsets();
+    if (!KofIsReadablePtr(gfxNode, off.gfxNodeMinReadSize)) return "?";
+    const MsvcString* s1 = (const MsvcString*)((const uint8_t*)gfxNode + off.offGfxNodeName1);
     const char* n1 = s1->c_str_safe();
     if (n1 && n1[0] && KofIsReadablePtr(n1, 1)) return n1;
-    const MsvcString* s2 = (const MsvcString*)((const uint8_t*)gfxNode + 0x5C);
+    const MsvcString* s2 = (const MsvcString*)((const uint8_t*)gfxNode + off.offGfxNodeName2);
     const char* n2 = s2->c_str_safe();
     if (n2 && n2[0] && KofIsReadablePtr(n2, 1)) return n2;
     return "?";
@@ -159,8 +138,9 @@ static const char* SafeReadGfxNodeName(void* gfxNode) {
 // Checks whether this specific GfxNode's GFxMovieView actually defines _root.<eventName>
 // Eliminates 100% of multi-node broadcast duplicates!
 static bool GfxNodeHasEvent(void* gfxNode, const char* eventName) {
-    if (!KofIsReadablePtr(gfxNode, 0x90) || !eventName || !eventName[0]) return false;
-    void* movie = *(void**)((const uint8_t*)gfxNode + 0x88);
+    const KofOffsets& off = KofGetOffsets();
+    if (!KofIsReadablePtr(gfxNode, off.gfxNodeMinReadSize) || !eventName || !eventName[0]) return false;
+    void* movie = *(void**)((const uint8_t*)gfxNode + off.offGfxNodeMovie);
     if (!KofIsReadablePtr(movie, 4)) return false;
     void** vtable = *(void***)movie;
     if (!KofIsReadablePtr(vtable, 0x30)) return false;
@@ -175,7 +155,8 @@ static bool GfxNodeHasEvent(void* gfxNode, const char* eventName) {
 
 const char* KofTranslateKey(const char* key) {
     if (!key || !key[0]) return nullptr;
-    uintptr_t singletonAddr = g_exeBase + RVA_TRANSLATOR_SINGLETON;
+    const KofOffsets& off = KofGetOffsets();
+    uintptr_t singletonAddr = g_exeBase + off.rvaTranslatorSingleton;
     const uint8_t* singleton = (const uint8_t*)singletonAddr;
     if (!KofIsReadablePtr(singleton, 8) || singleton[4] == 0) return nullptr;
 
@@ -184,11 +165,15 @@ const char* KofTranslateKey(const char* key) {
 
     InterlockedIncrement(&g_inInternalTranslate);
     const char* res = nullptr;
-    if (g_hookTranslator.installed && g_hookTranslator.trampoline) {
-        TranslatorOriginalFn orig = (TranslatorOriginalFn)g_hookTranslator.trampoline;
-        res = orig(cleanKey, nullptr, (void*)singletonAddr);
+    void* targetFn = (g_hookTranslator.installed && g_hookTranslator.trampoline)
+        ? g_hookTranslator.trampoline
+        : (void*)(g_exeBase + off.hookTranslator.rva);
+
+    if (KofIsGlobalMatch()) {
+        TranslatorOriginalFn_GM orig = (TranslatorOriginalFn_GM)targetFn;
+        res = orig((void*)singletonAddr, nullptr, cleanKey);
     } else {
-        TranslatorOriginalFn orig = (TranslatorOriginalFn)(g_exeBase + RVA_TRANSLATOR_TRANSLATE);
+        TranslatorOriginalFn_SE orig = (TranslatorOriginalFn_SE)targetFn;
         res = orig(cleanKey, nullptr, (void*)singletonAddr);
     }
     InterlockedDecrement(&g_inInternalTranslate);
@@ -507,39 +492,58 @@ static bool IsHighFrequencyExtCall(const char* name, const GFxValue* pArgs, uint
            strcmp(name, "exGalleryOpenVisual") == 0 ||
            strcmp(name, "exGalleryNewVisual") == 0 ||
            strcmp(name, "exOnlineUseCharactorAmount") == 0 ||
-           strcmp(name, "exCharacterPoint") == 0;
+           strcmp(name, "exCharacterPoint") == 0 ||
+           strcmp(name, "exFightRate") == 0;
 }
 
 // ============================================================================
-// Detour Functions
+// Detour Functions (Dual-Edition: Steam Edition 2013 + Global Match 2025)
 // ============================================================================
-static void __fastcall Hook_GfxNode_InvokeEvent(void* thisNode, void* edxDummy,
-                                                const char* eventName, const GFxValue* pArgs, uint32_t numArgs) {
-    if (eventName && KofIsReadablePtr(eventName, 1)) {
-        if (IsHighFrequencySpamEvent(eventName)) {
-            LogThrottleRecord("GFX", eventName);
-            if ((strcmp(eventName, "eventTrainingScoreBoardSetScore") == 0 ||
-                 strcmp(eventName, "ChangePlayer1ComboAnimation") == 0 ||
-                 strcmp(eventName, "Player1ComboFinish") == 0) &&
-                GfxNodeHasEvent(thisNode, eventName)) {
-                UiReaderOnHighFreqGfxEvent(eventName, pArgs, numArgs);
-            }
-        } else if (GfxNodeHasEvent(thisNode, eventName)) {
-            double t0 = LogGetElapsedMs();
-            const char* nodeName = SafeReadGfxNodeName(thisNode);
-            char argsBuf[1024];
-            FormatArgsForLog(pArgs, numArgs, argsBuf, sizeof(argsBuf));
-            LogEvent("GFX_EVT", "[%s] %s(%s)", nodeName, eventName, argsBuf);
-            bool handled = UiReaderOnGfxEvent(nodeName, eventName, pArgs, numArgs);
-            if (!handled) {
-                LogUnhandledEvent(nodeName, eventName, argsBuf);
-            }
-            LogPerfWarning("GfxNode::InvokeEvent hook", LogGetElapsedMs() - t0, eventName);
+static void ProcessGfxNodeInvokeEvent(void* thisNode, const char* eventName,
+                                      const GFxValue* pArgs, uint32_t numArgs) {
+    if (!eventName || !eventName[0]) return;
+    if (IsHighFrequencySpamEvent(eventName)) {
+        LogThrottleRecord("GFX", eventName);
+        if ((strcmp(eventName, "eventTrainingScoreBoardSetScore") == 0 ||
+             strcmp(eventName, "ChangePlayer1ComboAnimation") == 0 ||
+             strcmp(eventName, "Player1ComboFinish") == 0) &&
+            GfxNodeHasEvent(thisNode, eventName)) {
+            UiReaderOnHighFreqGfxEvent(eventName, pArgs, numArgs);
         }
+    } else if (GfxNodeHasEvent(thisNode, eventName)) {
+        double t0 = LogGetElapsedMs();
+        const char* nodeName = SafeReadGfxNodeName(thisNode);
+        char argsBuf[1024];
+        FormatArgsForLog(pArgs, numArgs, argsBuf, sizeof(argsBuf));
+        LogEvent("GFX_EVT", "[%s] %s(%s)", nodeName, eventName, argsBuf);
+        bool handled = UiReaderOnGfxEvent(nodeName, eventName, pArgs, numArgs);
+        if (!handled) {
+            LogUnhandledEvent(nodeName, eventName, argsBuf);
+        }
+        LogPerfWarning("GfxNode::InvokeEvent hook", LogGetElapsedMs() - t0, eventName);
     }
+}
 
-    GfxNodeInvokeOriginalFn orig = (GfxNodeInvokeOriginalFn)g_hookGfxInvoke.trampoline;
+static void __fastcall Hook_GfxNode_InvokeEvent_SE(void* thisNode, void* edxDummy,
+                                                   const char* eventName, const GFxValue* pArgs, uint32_t numArgs) {
+    if (eventName && KofIsReadablePtr(eventName, 1)) {
+        ProcessGfxNodeInvokeEvent(thisNode, eventName, pArgs, numArgs);
+    }
+    GfxNodeInvokeOriginalFn_SE orig = (GfxNodeInvokeOriginalFn_SE)g_hookGfxInvoke.trampoline;
     orig(thisNode, edxDummy, eventName, pArgs, numArgs);
+}
+
+static void __fastcall Hook_GfxNode_InvokeEvent_GM(void* thisNode, void* edxDummy,
+                                                   const char* eventName, uint32_t eventNameLen,
+                                                   const GFxValue* pArgs, uint32_t numArgs) {
+    if (eventName && eventNameLen > 0 && eventNameLen < 128 && KofIsReadablePtr(eventName, eventNameLen)) {
+        char evtBuf[128];
+        memcpy(evtBuf, eventName, eventNameLen);
+        evtBuf[eventNameLen] = '\0';
+        ProcessGfxNodeInvokeEvent(thisNode, evtBuf, pArgs, numArgs);
+    }
+    GfxNodeInvokeOriginalFn_GM orig = (GfxNodeInvokeOriginalFn_GM)g_hookGfxInvoke.trampoline;
+    orig(thisNode, edxDummy, eventName, eventNameLen, pArgs, numArgs);
 }
 
 static void __fastcall Hook_ExternalInterface_Callback(void* thisHandler, void* edxDummy,
@@ -582,10 +586,7 @@ static void __fastcall Hook_ExternalInterface_Callback(void* thisHandler, void* 
     }
 }
 
-static const char* __fastcall Hook_Translator_Translate(const char* key, void* edxDummy, void* translatorSingleton) {
-    TranslatorOriginalFn orig = (TranslatorOriginalFn)g_hookTranslator.trampoline;
-    const char* result = orig(key, edxDummy, translatorSingleton);
-
+static void ProcessTranslatorResult(const char* key, const char* result) {
     if (InterlockedCompareExchange(&g_inInternalTranslate, 0, 0) == 0) {
         if (key && KofIsReadablePtr(key, 1) && key[0] &&
             result && KofIsReadablePtr(result, 1) && result[0]) {
@@ -604,11 +605,24 @@ static const char* __fastcall Hook_Translator_Translate(const char* key, void* e
             }
         }
     }
+}
+
+static const char* __fastcall Hook_Translator_Translate_SE(const char* key, void* edxDummy, void* translatorSingleton) {
+    TranslatorOriginalFn_SE orig = (TranslatorOriginalFn_SE)g_hookTranslator.trampoline;
+    const char* result = orig(key, edxDummy, translatorSingleton);
+    ProcessTranslatorResult(key, result);
     return result;
 }
 
-static const char* __stdcall Hook_Translator_MovieCaption(void* translatorSingleton, const char* fullPath) {
-    MovieCaptionOriginalFn orig = (MovieCaptionOriginalFn)g_hookMovieCaption.trampoline;
+static const char* __fastcall Hook_Translator_Translate_GM(void* translatorSingleton, void* edxDummy, const char* key) {
+    TranslatorOriginalFn_GM orig = (TranslatorOriginalFn_GM)g_hookTranslator.trampoline;
+    const char* result = orig(translatorSingleton, edxDummy, key);
+    ProcessTranslatorResult(key, result);
+    return result;
+}
+
+static const char* __stdcall Hook_Translator_MovieCaption_SE(void* translatorSingleton, const char* fullPath) {
+    MovieCaptionOriginalFn_SE orig = (MovieCaptionOriginalFn_SE)g_hookMovieCaption.trampoline;
     const char* result = orig(translatorSingleton, fullPath);
 
     if (fullPath && KofIsReadablePtr(fullPath, 1) && fullPath[0] &&
@@ -618,21 +632,60 @@ static const char* __stdcall Hook_Translator_MovieCaption(void* translatorSingle
     return result;
 }
 
-static MsvcString* __cdecl Hook_BuildActiveMissionText(MsvcString* outStr) {
-    BuildMissionTextOriginalFn orig = (BuildMissionTextOriginalFn)g_hookMissionText.trampoline;
-    MsvcString* res = orig(outStr);
+static MsvcString* __fastcall Hook_Translator_MovieCaption_GM(void* thisCaptionPlayer, void* edxDummy,
+                                                              MsvcString* outStr, const char* mesKey) {
+    MovieCaptionOriginalFn_GM orig = (MovieCaptionOriginalFn_GM)g_hookMovieCaption.trampoline;
+    MsvcString* res = orig(thisCaptionPlayer, edxDummy, outStr, mesKey);
 
+    if (outStr && KofIsReadablePtr(outStr, sizeof(MsvcString))) {
+        const char* captionUtf8 = outStr->c_str_safe();
+        if (captionUtf8 && KofIsReadablePtr(captionUtf8, 1) && captionUtf8[0]) {
+            char fullPath[192] = {0};
+            const char* key = (mesKey && KofIsReadablePtr(mesKey, 1)) ? mesKey : "";
+            const MsvcString* prefixStr = (thisCaptionPlayer &&
+                                           KofIsReadablePtr((const uint8_t*)thisCaptionPlayer + 0x18, sizeof(MsvcString)))
+                                              ? (const MsvcString*)((const uint8_t*)thisCaptionPlayer + 0x18)
+                                              : nullptr;
+            const char* prefix = prefixStr ? prefixStr->c_str_safe() : "";
+            if (prefix && prefix[0] && KofIsReadablePtr(prefix, 1)) {
+                _snprintf(fullPath, sizeof(fullPath) - 1, "%s%s", prefix, key);
+            } else {
+                _snprintf(fullPath, sizeof(fullPath) - 1, "%s", key);
+            }
+            fullPath[sizeof(fullPath) - 1] = '\0';
+            if (fullPath[0]) {
+                UiReaderOnMovieCaption(fullPath, captionUtf8);
+            }
+        }
+    }
+    return res;
+}
+
+static void ProcessMissionTextResult(MsvcString* outStr) {
     if (outStr && KofIsReadablePtr(outStr, sizeof(MsvcString))) {
         const char* txt = outStr->c_str_safe();
         if (txt && txt[0] && KofIsReadablePtr(txt, 1)) {
             UiReaderOnBattleMissionText(txt);
         }
     }
+}
+
+static MsvcString* __cdecl Hook_BuildActiveMissionText_SE(MsvcString* outStr) {
+    BuildMissionTextOriginalFn_SE orig = (BuildMissionTextOriginalFn_SE)g_hookMissionText.trampoline;
+    MsvcString* res = orig(outStr);
+    ProcessMissionTextResult(outStr);
+    return res;
+}
+
+static MsvcString* __fastcall Hook_BuildActiveMissionText_GM(MsvcString* outStr, void* edxDummy) {
+    BuildMissionTextOriginalFn_GM orig = (BuildMissionTextOriginalFn_GM)g_hookMissionText.trampoline;
+    MsvcString* res = orig(outStr, edxDummy);
+    ProcessMissionTextResult(outStr);
     return res;
 }
 
 // ============================================================================
-// Hook 6: Avatar::PostCombatEvent (0x0040D080, __thiscall, ret 4)
+// Hook 6: Avatar::PostCombatEvent (__thiscall, ret 4 in both SE & GM)
 // Captures real-time Blocks (crouch/stand/air/Guard Crush) and Hits (low/mid/high/air/throw/counter) for P1 & P2
 // ============================================================================
 typedef void (__thiscall *AvatarPostEventFn)(void* pAvatar, uint32_t eventId);
@@ -644,7 +697,7 @@ static void __fastcall Hook_AvatarPostEvent(void* pAvatar, void* /*edx*/, uint32
 }
 
 // ============================================================================
-// Hook 7: MissileController::OnRectUpdate (0x00485E10, __thiscall, ret 12)
+// Hook 7: MissileController::OnRectUpdate (__thiscall, ret 12 in both SE & GM)
 // Captures live world (X, Y) and owner of every active projectile on screen (P1 & P2)
 // ============================================================================
 typedef void (__thiscall *MissileUpdateFn)(void* pMissile, void* pCore, void* arg1, void* arg2);
@@ -657,13 +710,14 @@ static void __fastcall Hook_MissileUpdate(void* pMissile, void* /*edx*/, void* p
 
 // ============================================================================
 // Hooks 8/9/10: Pre-rendered WMV Video Lifecycle (Phase 6 Audio Description)
-//   Open  (0x00520940, __stdcall, ret 12): builds "video/<name>.wmv" & creates WmvPlayer
-//   Play  (0x00521030, __thiscall, ret 0): IMediaControl::Run
-//   Close (0x00520E60, __stdcall, ret 4):  ~WmvPlayer -> IMediaControl::Stop
+//   Open  (__stdcall ret 12 in both SE & GM): builds "video/<name>.wmv" & creates WmvPlayer
+//   Play  (__thiscall ret 0 in both SE & GM): IMediaControl::Run
+//   Close (SE: __stdcall ret 4, GM: __thiscall ret 0): ~WmvPlayer -> IMediaControl::Stop
 // ============================================================================
-typedef void* (__stdcall *WmvOpenFn)(void* outSharedPtr, const MsvcString* movieName, void* arg2);
+typedef void* (__stdcall  *WmvOpenFn)(void* outSharedPtr, const MsvcString* movieName, void* arg2);
 typedef void  (__thiscall *WmvPlayFn)(void* pPlayer);
-typedef void  (__stdcall *WmvCloseFn)(void* pPlayer);
+typedef void  (__stdcall  *WmvCloseFn_SE)(void* pPlayer);
+typedef void  (__thiscall *WmvCloseFn_GM)(void* pPlayer);
 
 static void* __stdcall Hook_WmvOpen(void* outSharedPtr, const MsvcString* movieName, void* arg2) {
     char nameCopy[96] = {0};
@@ -691,9 +745,15 @@ static void __fastcall Hook_WmvPlay(void* pPlayer, void* /*edx*/) {
     if (orig) orig(pPlayer);
 }
 
-static void __stdcall Hook_WmvClose(void* pPlayer) {
+static void __stdcall Hook_WmvClose_SE(void* pPlayer) {
     AudioDescOnMovieClose(pPlayer);
-    WmvCloseFn orig = (WmvCloseFn)g_hookWmvClose.trampoline;
+    WmvCloseFn_SE orig = (WmvCloseFn_SE)g_hookWmvClose.trampoline;
+    if (orig) orig(pPlayer);
+}
+
+static void __fastcall Hook_WmvClose_GM(void* pPlayer, void* /*edx*/) {
+    AudioDescOnMovieClose(pPlayer);
+    WmvCloseFn_GM orig = (WmvCloseFn_GM)g_hookWmvClose.trampoline;
     if (orig) orig(pPlayer);
 }
 
@@ -727,24 +787,19 @@ bool KofReadPlayerTeamCharacters(int pid, int outCharIds[3], int* outCount) {
     *outCount = 0;
     if (!g_exeBase || (pid != 0 && pid != 1)) return false;
 
-    // Verified from GetPlayerSelectCharacter (@0x4EB19E..0x4EB206):
-    //   init flag  : g_exeBase + 0x00432074 (bit 0 != 0)
-    //   team base  : g_exeBase + 0x00431E1C + (pid & 1) * 0x104
-    //   member cnt : *(uint32_t*)(teamBase + 0x54)
-    //   charId[s]  : *(int16_t*)(teamBase + s * 0x1C)
-    uintptr_t initAddr = g_exeBase + 0x00432074u;
-    if (!KofIsReadablePtr((const void*)initAddr, 1)) return false;
-    if ((*(const uint8_t*)initAddr & 1u) == 0) return false;
+    const KofOffsets& off = KofGetOffsets();
+    if (!KofIsStaticInitialized(g_exeBase, off.rvaGameDataInitFlag)) return false;
 
-    uintptr_t teamBase = g_exeBase + 0x00431E1Cu + (uintptr_t)(pid & 1) * 0x104u;
-    if (!KofIsReadablePtr((const void*)teamBase, 0x58u)) return false;
+    uintptr_t slotBase = g_exeBase + off.rvaPlayerSlotBase + (uintptr_t)(pid & 1) * off.stridePlayerSlot;
+    if (!KofIsReadablePtr((const void*)slotBase, off.offSlotTeamCount + 4u)) return false;
 
-    uint32_t cnt = *(const uint32_t*)(teamBase + 0x54u);
+    uint32_t cnt = *(const uint32_t*)(slotBase + off.offSlotTeamCount);
     if (cnt == 0 || cnt > 3u) return false;
 
+    uintptr_t teamArr = slotBase + off.offSlotTeamArray;
     int valid = 0;
     for (uint32_t s = 0; s < cnt; ++s) {
-        int16_t cid = *(const int16_t*)(teamBase + s * 0x1Cu);
+        int16_t cid = *(const int16_t*)(teamArr + s * off.strideSlotTeamChar);
         if (cid >= 0 && cid <= 0x25) {
             outCharIds[s] = (int)cid;
             valid++;
@@ -762,31 +817,53 @@ bool KofReadPlayerTeamCharacters(int pid, int outCharIds[3], int* outCount) {
 bool KofHooksInstall() {
     UiReaderReset();
     g_exeBase = (uintptr_t)GetModuleHandleW(nullptr);
-    LogInfo("Installing Phase 2-7 hooks into process (ImageBase=0x%08X)...", (unsigned)g_exeBase);
-    bool ok1  = HookInstall(&g_hookGfxInvoke, g_exeBase + RVA_GFXNODE_INVOKE_EVENT,
-                            (void*)&Hook_GfxNode_InvokeEvent, SIG_GFXNODE_INVOKE, sizeof(SIG_GFXNODE_INVOKE));
-    bool ok2  = HookInstall(&g_hookExtInterface, g_exeBase + RVA_EXT_INTERFACE_CALLBACK,
-                            (void*)&Hook_ExternalInterface_Callback, SIG_EXT_INTERFACE, sizeof(SIG_EXT_INTERFACE));
-    bool ok3  = HookInstall(&g_hookTranslator, g_exeBase + RVA_TRANSLATOR_TRANSLATE,
-                            (void*)&Hook_Translator_Translate, SIG_TRANSLATOR, sizeof(SIG_TRANSLATOR));
-    bool ok4  = HookInstall(&g_hookMovieCaption, g_exeBase + RVA_TRANSLATOR_MOVIE_CAPTION,
-                            (void*)&Hook_Translator_MovieCaption, SIG_MOVIE_CAPTION, sizeof(SIG_MOVIE_CAPTION));
-    bool ok5  = HookInstall(&g_hookMissionText, g_exeBase + RVA_BUILD_MISSION_TEXT,
-                            (void*)&Hook_BuildActiveMissionText, SIG_MISSION_TEXT, sizeof(SIG_MISSION_TEXT));
-    bool ok6  = HookInstall(&g_hookAvatarPostEvent, g_exeBase + RVA_AVATAR_POST_COMBAT_EVENT,
-                            (void*)&Hook_AvatarPostEvent, SIG_AVATAR_POST_EVT, sizeof(SIG_AVATAR_POST_EVT));
-    bool ok7  = HookInstall(&g_hookMissileUpdate, g_exeBase + RVA_MISSILE_ON_RECT_UPDATE,
-                            (void*)&Hook_MissileUpdate, SIG_MISSILE_UPDATE, sizeof(SIG_MISSILE_UPDATE));
-    bool ok8  = HookInstall(&g_hookWmvOpen, g_exeBase + RVA_WMV_PLAYER_OPEN,
-                            (void*)&Hook_WmvOpen, SIG_WMV_OPEN, sizeof(SIG_WMV_OPEN));
-    bool ok9  = HookInstall(&g_hookWmvPlay, g_exeBase + RVA_WMV_PLAYER_PLAY,
-                            (void*)&Hook_WmvPlay, SIG_WMV_PLAY, sizeof(SIG_WMV_PLAY));
-    bool ok10 = HookInstall(&g_hookWmvClose, g_exeBase + RVA_WMV_PLAYER_CLOSE,
-                            (void*)&Hook_WmvClose, SIG_WMV_CLOSE, sizeof(SIG_WMV_CLOSE));
-    bool ok11 = HookInstall(&g_hookSetExtRetVal, g_exeBase + RVA_GFX_SET_EXT_RETVAL,
-                            (void*)&Hook_SetExternalInterfaceRetVal, SIG_GFX_SET_EXT_RETVAL, sizeof(SIG_GFX_SET_EXT_RETVAL));
+    KofEdition ed = KofDetectEdition(g_exeBase);
+    LogInfo("Installing Phase 2-7 hooks into %s (ImageBase=0x%08X)...",
+            KofGetEditionName(), (unsigned)g_exeBase);
+    if (ed == KOF_EDITION_UNKNOWN) {
+        LogInfo("WARNING: Unrecognized KOF XIII executable! Skipping unsafe hook installation.");
+        return false;
+    }
 
-    LogInfo("Hook summary: GfxNode=%d, ExternalInterface=%d, Translator=%d, MovieCaption=%d, MissionText=%d, CombatEvent=%d, Missile=%d, WmvOpen=%d, WmvPlay=%d, WmvClose=%d, SetExtRetVal=%d",
+    const KofOffsets& off = KofGetOffsets();
+    const bool isGM = (ed == KOF_EDITION_GLOBAL_MATCH);
+
+    bool ok1  = HookInstall(&g_hookGfxInvoke, g_exeBase + off.hookGfxNodeInvoke.rva,
+                            isGM ? (void*)&Hook_GfxNode_InvokeEvent_GM : (void*)&Hook_GfxNode_InvokeEvent_SE,
+                            off.hookGfxNodeInvoke.sig, off.hookGfxNodeInvoke.sigLen);
+    bool ok2  = HookInstall(&g_hookExtInterface, g_exeBase + off.hookExtInterface.rva,
+                            (void*)&Hook_ExternalInterface_Callback,
+                            off.hookExtInterface.sig, off.hookExtInterface.sigLen);
+    bool ok3  = HookInstall(&g_hookTranslator, g_exeBase + off.hookTranslator.rva,
+                            isGM ? (void*)&Hook_Translator_Translate_GM : (void*)&Hook_Translator_Translate_SE,
+                            off.hookTranslator.sig, off.hookTranslator.sigLen);
+    bool ok4  = HookInstall(&g_hookMovieCaption, g_exeBase + off.hookMovieCaption.rva,
+                            isGM ? (void*)&Hook_Translator_MovieCaption_GM : (void*)&Hook_Translator_MovieCaption_SE,
+                            off.hookMovieCaption.sig, off.hookMovieCaption.sigLen);
+    bool ok5  = HookInstall(&g_hookMissionText, g_exeBase + off.hookBuildMissionText.rva,
+                            isGM ? (void*)&Hook_BuildActiveMissionText_GM : (void*)&Hook_BuildActiveMissionText_SE,
+                            off.hookBuildMissionText.sig, off.hookBuildMissionText.sigLen);
+    bool ok6  = HookInstall(&g_hookAvatarPostEvent, g_exeBase + off.hookAvatarPostEvent.rva,
+                            (void*)&Hook_AvatarPostEvent,
+                            off.hookAvatarPostEvent.sig, off.hookAvatarPostEvent.sigLen);
+    bool ok7  = HookInstall(&g_hookMissileUpdate, g_exeBase + off.hookMissileUpdate.rva,
+                            (void*)&Hook_MissileUpdate,
+                            off.hookMissileUpdate.sig, off.hookMissileUpdate.sigLen);
+    bool ok8  = HookInstall(&g_hookWmvOpen, g_exeBase + off.hookWmvOpen.rva,
+                            (void*)&Hook_WmvOpen,
+                            off.hookWmvOpen.sig, off.hookWmvOpen.sigLen);
+    bool ok9  = HookInstall(&g_hookWmvPlay, g_exeBase + off.hookWmvPlay.rva,
+                            (void*)&Hook_WmvPlay,
+                            off.hookWmvPlay.sig, off.hookWmvPlay.sigLen);
+    bool ok10 = HookInstall(&g_hookWmvClose, g_exeBase + off.hookWmvClose.rva,
+                            isGM ? (void*)&Hook_WmvClose_GM : (void*)&Hook_WmvClose_SE,
+                            off.hookWmvClose.sig, off.hookWmvClose.sigLen);
+    bool ok11 = HookInstall(&g_hookSetExtRetVal, g_exeBase + off.hookSetExtRetVal.rva,
+                            (void*)&Hook_SetExternalInterfaceRetVal,
+                            off.hookSetExtRetVal.sig, off.hookSetExtRetVal.sigLen);
+
+    LogInfo("Hook summary (%s): GfxNode=%d, ExternalInterface=%d, Translator=%d, MovieCaption=%d, MissionText=%d, CombatEvent=%d, Missile=%d, WmvOpen=%d, WmvPlay=%d, WmvClose=%d, SetExtRetVal=%d",
+            isGM ? "GlobalMatch" : "Steam2013",
             ok1 ? 1 : 0, ok2 ? 1 : 0, ok3 ? 1 : 0, ok4 ? 1 : 0, ok5 ? 1 : 0,
             ok6 ? 1 : 0, ok7 ? 1 : 0, ok8 ? 1 : 0, ok9 ? 1 : 0, ok10 ? 1 : 0, ok11 ? 1 : 0);
     return ok1 || ok2 || ok3;
@@ -856,7 +933,14 @@ void KofHotkeysPoll() {
     }
 
     if (f6 && !prevF6) {
-        UiReaderSpeakCurrentContext();
+        if (shift) {
+            g_config.battleAnnouncements = !g_config.battleAnnouncements;
+            SaveBattleAnnouncementsConfig();
+            LogInfo("Hotkey Shift+F6: BattleAnnouncements = %d", g_config.battleAnnouncements ? 1 : 0);
+            SpeechSpeakUtf8(T(g_config.battleAnnouncements ? STR_HK_BANNERS_ON : STR_HK_BANNERS_OFF), true);
+        } else {
+            UiReaderSpeakCurrentContext();
+        }
     }
 
     if (f7 && !prevF7) {

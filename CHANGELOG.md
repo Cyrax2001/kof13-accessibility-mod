@@ -6,33 +6,33 @@ All notable changes to **KOF XIII Accessibility Mod** are documented in this fil
 
 ### Added
 - **Universal Dual-Edition support (*KOF XIII Steam Edition* + *KOF XIII Global Match*):**
-  - The same single `dinput8.dll` now automatically detects at runtime whether it is running inside **The King of Fighters XIII (Steam Edition, `kofxiii.exe`)** or **THE KING OF FIGHTERS XIII GLOBAL MATCH (`game.exe`, 2025)** via multi-byte code signature verification (`src/kof_edition.h`, `src/kof_edition.cpp`).
-  - Full support for all 11 engine hooks, all 33 SNK Combat Judge Event IDs, MSVC 2019/2022 static initialization guards, Global Match menu layouts (Main Menu items 12–13, Display Options with 4K `3840 x 2160`, Game Options with *Input Delay Frame/Type*, and updated Sound Options), and rollback netcode deduplication.
+  - The same single `dinput8.dll` now automatically detects at runtime whether it is running inside **The King of Fighters XIII (Steam Edition, `kofxiii.exe`)** or **THE KING OF FIGHTERS XIII GLOBAL MATCH (`game.exe`, 2025)**.
+  - Full support across both editions for all menus, Global Match layouts (4K `3840 x 2160` display options, *Input Delay Frame/Type*, updated Sound Options), combat audio, Audio Description, and rollback netcode deduplication.
 - **Continuous stage-wall proximity audio cue with dynamic inward panning (Category #8 — *Stage walls*):**
-  - Approaching either corner of the arena fades in a lush, living Gmaj9 harmonic pad with organic chorus and asymmetric breathing that begins hard-panned on the approaching wall's ear (`-1.0` left / `+1.0` right) and smoothly blossoms and glides inward toward center as you get closer, settling near `±0.20` with a delicate crystal harp shimmer upon corner contact so left vs. right remains unmistakable.
+  - Approaching either corner of the arena fades in a lush, living Gmaj9 harmonic pad that begins hard-panned on the approaching wall's ear and smoothly glides inward toward center as you get closer, finishing with a delicate crystal harp shimmer upon corner contact so left vs. right remains unmistakable.
   - Adjustable independently via `F2`–`F5` (`WallVolume` in `kof13_a11y.ini`) with a left-and-right inward stereo preview.
 - **Complete on-screen battle banner announcements + `Shift+F6` toggle (`BattleAnnouncements=1`):**
   - Reliably announces round starts (*Round 1–4*, *Final Round*, *Extra Round*), *Stage* banners, *K.O.*, *Double K.O.*, *Time Up*, *Perfect*, *You Win*, *You Lose*, *1P/2P Win*, *Draw Game*, *Complete!*, *Game Over*, Time Attack total clear time, *New Record!* notifications (Time Attack & Survival), and all Target Action / Mission clear events.
   - Toggleable at any time with **`Shift+F6`** (saved to `kof13_a11y.ini`).
 - ***Here Comes a New Challenger* announcements (Arcade & Online):**
-  - Announces challenger intrusions across Arcade (including the challenger's name when loaded, such as Billy, Saiki, or Dark Ash) and Online Match Request Notifications (`online_matchReq_notification`) across all 9 languages.
+  - Announces challenger intrusions across Arcade (including the challenger's name when loaded, such as Billy, Saiki, or Dark Ash) and Online Match Request notifications across all 9 languages.
 - **Main Menu unlock reward narration:**
   - Announces unlocked Gallery artwork, music, icons, and mode rewards cleanly (*"Reward unlocked! ... OK"*, repeatable with `F6`) and automatically re-announces the focused Main Menu item after closing the popup.
 - **Practice & Trial Cancel callouts:** Announces *Drive Cancel*, *Hyper Drive Cancel*, *Super Cancel*, and *MAX Cancel* during Practice Mode and Trials (stays silent during real matches).
 - **Expanded 9-language localization (983 strings per language / 8,847 total):** Added localized strings for all new v1.2.0 features with 100% `printf` format-specifier parity verified across all 9 languages.
 
 ### Fixed
-- **Global Match Online match detection & P1/P2 local side tracking:** Fixed the inverted `OnlineMatchingImpl` idle flag and added read-only local side detection (with Rollback InputNode fallback) so Global Match online fights reliably enable opponent radar, stage walls, and directional projectiles for the player's true side (`P1` or `P2`).
+- **Global Match Online match detection & P1/P2 local side tracking:** Fixed online match detection and local side tracking so Global Match online fights reliably enable opponent radar, stage walls, and directional projectiles for the player's true side (`P1` or `P2`).
 - **Online Character Select, Order Select, Results & Rollback polish:**
-  - Ignored remote opponent cursor/roulette/color spam and repeated network sync echoes in Online Character Select, suppressed stray cursor announcements during Color Select, and deduplicated rollback triple-fires.
+  - Ignored remote opponent cursor/roulette/color spam and repeated network sync echoes in Online Character Select, suppressed stray cursor announcements during Color Select, and deduplicated rollback repeat triggers.
   - Fixed Team Order Select so P2 Online Guests hear their own 3 fighters and own `1st`/`2nd Member` picks instead of P1's team.
-  - Fixed Online Battle Results timing and local slot reading (`localPid` rank points, rank-up, and level-up), plus Global Match Online lobby, settings, and ranking screens.
+  - Fixed Online Battle Results timing and local rank/level reporting, plus Global Match Online lobby, settings, and ranking screens.
   - Deduplicated rollback projectile re-evaluations (preserving pulse timing) and prevented remote opponent inputs from triggering local guard-stance audio cues online.
-- **Global Match WMV cutscene subtitles:** Hooked `MovieCaptionPlayer::ResolveCaptionText` (where MSVC 2019 inlined `TranslatedStringFromPath`) so subtitles for all 21 pre-rendered WMV movies speak reliably alongside Audio Description in Global Match.
-- **Trial Mode stale-combo readout:** Fixed Trials 2–10 reading the previous trial's combo steps by waiting briefly for `eventAddTrialEvent` entries to settle before announcing.
-- **Eliminated stray radar ticks & combat audio across all pauses, dialogs, and overlays:** Guarded combat audio directly against KOF XIII's native `SceneAdvanceLock` simulation pause flag and all UI overlays — fixing stray radar ticks during Practice Menu's `Backspace` (*Hide Menu*) preview (now announces *"Menu hidden. Press Backspace to return."*), Tutorial Rose Bernstein dialogs, Trial Select menu, in-pause Button Config, and confirmation popups.
+- **Global Match WMV cutscene subtitles:** Restored reliable subtitle narration alongside Audio Description for all 21 pre-rendered WMV movies in Global Match.
+- **Trial Mode stale-combo readout:** Fixed Trials 2–10 reading the previous trial's combo steps before the new trial finishes loading.
+- **Eliminated stray radar ticks & combat audio across all pauses, dialogs, and overlays:** Combat audio now pauses cleanly during Practice Menu's `Backspace` (*Hide Menu*) preview (now announces *"Menu hidden. Press Backspace to return."*), Tutorial dialogs, Trial Select menu, in-pause Button Config, and confirmation popups.
 - **Faster live in-battle mission announcements:** Removed the redundant *"Objective:"* / *"Mission:"* prefix before live in-battle mission tasks so players hear the required action immediately.
-- **`Game Over`, Survival results, Gallery voice character order & Exit Game silence:** Fixed `gameover.lua` routing so *Game Over* is always announced, fixed Survival result argument parsing so `isAnimation` is never mistaken for a score while `isNewRecord` announces *New Record!*, fixed the Gallery Sound Player character voice list (`slots 26–38` + locked character `@@` slots + *Dark Ash* display name), and suppressed Main Menu re-announcement when confirming Exit Game.
+- **`Game Over`, Survival results, Gallery voice character order & Exit Game silence:** Fixed *Game Over* announcements, fixed Survival result score and *New Record!* reporting, fixed the Gallery Sound Player character voice order (including locked characters and *Dark Ash*), and suppressed stray Main Menu speech when confirming Exit Game.
 
 ## [1.1.0] - 2026-12-06
 
